@@ -1,7 +1,12 @@
+import { Platform } from 'react-native';
+
 export type ApiHealth = { status: 'ok'; service: string };
 export type DatabaseHealth = { status: 'ok' | 'unavailable'; database: 'connected' | 'not_configured' | 'disconnected' };
 
-export const defaultApiUrl = process.env.EXPO_PUBLIC_API_URL?.trim() ?? '';
+const configuredApiUrl = process.env.EXPO_PUBLIC_API_URL?.trim() ?? '';
+export const defaultApiUrl = Platform.OS === 'android'
+  ? configuredApiUrl.replace(/^http:\/\/(?:localhost|127\.0\.0\.1)(?=[:/]|$)/i, 'http://10.0.2.2')
+  : configuredApiUrl;
 
 async function getJson<T>(baseUrl: string, path: string): Promise<T> {
   let url: URL;

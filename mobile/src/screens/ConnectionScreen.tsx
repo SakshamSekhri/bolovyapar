@@ -43,7 +43,7 @@ export function ConnectionScreen() {
         <View style={styles.formColumn}>
           <AppField
             label="API base URL"
-            hint="In a browser, localhost reaches this computer. On a phone, use your computer's LAN IP address."
+            hint="In a browser, use localhost. In an Android emulator, use 10.0.2.2. On a physical phone, use your computer's LAN IP address."
             value={apiUrl}
             onChangeText={setApiUrl}
             autoComplete="url"

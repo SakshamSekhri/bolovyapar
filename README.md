@@ -19,6 +19,8 @@ Milestone 1 foundation for a mobile-first supplier and retailer platform. The re
 7. Run `npm run dev:api` in one terminal. Run `npm run dev:mobile` for Expo Go or `npm run dev:web` for a browser in another terminal.
 8. Open **Check connections**. In a browser on the same computer as the API, use `http://localhost:4000`. For a phone, use your computer's LAN URL such as `http://192.168.1.10:4000`; the phone and computer must be on the same network.
 
+The Android emulator uses `10.0.2.2` to reach the computer's local API. The app automatically uses that address when `EXPO_PUBLIC_API_URL` is set to `http://localhost:4000` or `http://127.0.0.1:4000` on Android. A physical phone still needs the computer's LAN address.
+
 The foundation UI adapts from narrow phones to tablets and desktop browser windows. Rotation is enabled. Short landscape screens use a scrolling layout, and wide screens place setup information beside the main content. Native-only features in later milestones will need matching browser implementations if web remains a supported target.
 
 On this Windows workspace, use `& .\scripts\dev-on-e.ps1 -Target api` and `-Target web` or `-Target mobile` in separate PowerShell terminals. The script uses the Node.js 24 ZIP installed under `.tools` and keeps npm, Expo, DotSlash, and temporary caches inside this E: workspace. Android's ADB may still create a small user-profile folder on C: even with the SDK and AVD on E:; do not launch the emulator if your machine must have zero project files on C:.
@@ -37,8 +39,10 @@ Run `npm run typecheck`, `npm run lint`, and `npm test` from the root. `npm run 
 - `mobile/src/components` and `mobile/src/theme` — reusable UI and design tokens
 - `mobile/src/services` and `mobile/src/hooks` — API clients and responsive hooks
 - `backend/src/routes` — HTTP route declarations
+- `backend/src/controllers` — request and response handling
+- `backend/src/services` — application logic
 - `backend/src/config` — environment validation and logging
 - `backend/src/database` — PostgreSQL connection
 - `supabase/migrations` — versioned SQL changes
 
-Future milestones will add `backend/src/controllers`, `backend/src/services`, and feature-specific modules when there is implementation to put in them.
+Future milestones will add feature-specific modules and business rules as those features are implemented.
