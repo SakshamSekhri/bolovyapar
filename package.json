@@ -1,0 +1,19 @@
+{
+  "name": "bolovyapar",
+  "private": true,
+  "workspaces": [
+    "mobile",
+    "backend"
+  ],
+  "scripts": {
+    "dev:mobile": "npm run start -w mobile",
+    "dev:web": "npm run web -w mobile",
+    "dev:api": "npm run dev -w backend",
+    "typecheck": "npm run typecheck -w mobile && npm run typecheck -w backend",
+    "lint": "npm run lint -w mobile && npm run lint -w backend",
+    "test": "npm run test -w backend"
+  },
+  "devDependencies": {
+    "supabase": "^2.118.0"
+  }
+}
