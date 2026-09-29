@@ -54,7 +54,7 @@ export function ConnectionScreen() {
             <AppButton title={loading ? 'Checking…' : 'Run connection check'} onPress={() => void runCheck()} disabled={loading || !apiUrl.trim()} />
           </View>
           {loading ? <ActivityIndicator color={colors.primary} /> : null}
-          <Text style={styles.note}>This checks connectivity only. Authentication and business records will be added in the next milestones.</Text>
+          <Text style={styles.note}>This checks connectivity only. Sign-in and business records are handled in your workspace.</Text>
         </View>
         <AppCard style={[styles.results, isWide && styles.resultsWide]}>
           <Text style={styles.sectionTitle}>Connection results</Text>

@@ -5,6 +5,7 @@ import { pinoHttp } from 'pino-http';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { healthRouter } from './routes/health.js';
+import { accountRouter } from './routes/account.js';
 
 export const app = express();
 
@@ -15,6 +16,7 @@ const corsOrigin = env.CORS_ORIGIN ?? (env.NODE_ENV === 'development' ? /^http:\
 if (corsOrigin) app.use(cors({ origin: corsOrigin }));
 app.use(express.json({ limit: '1mb' }));
 app.use('/api/health', healthRouter);
+app.use('/api/account', accountRouter);
 
 app.use((_request, response) => {
   response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Route not found' } });

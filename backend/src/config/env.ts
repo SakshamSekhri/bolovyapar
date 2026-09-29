@@ -7,7 +7,9 @@ const schema = z.object({
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   CORS_ORIGIN: z.string().url().optional(),
   DATABASE_URL: z.string().url().optional(),
-  DATABASE_SSL: z.enum(['true', 'false']).default('true')
+  DATABASE_SSL: z.enum(['true', 'false']).default('true'),
+  SUPABASE_URL: z.string().url().optional(),
+  SUPABASE_PUBLISHABLE_KEY: z.string().min(10).optional()
 });
 
 export const env = schema.parse(process.env);

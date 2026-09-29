@@ -32,6 +32,13 @@ test('unknown routes use a structured 404', async () => {
   assert.deepEqual(await response.json(), { error: { code: 'NOT_FOUND', message: 'Route not found' } });
 });
 
+test('account routes require a verified bearer session', async () => {
+  const response = await fetch(`${baseUrl}/api/account/me`);
+  assert.equal(response.status, env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY ? 401 : 503);
+  const body = await response.json() as { error: { code: string } };
+  assert.equal(body.error.code, env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY ? 'UNAUTHORIZED' : 'AUTH_NOT_CONFIGURED');
+});
+
 test('database health reports missing configuration', { skip: Boolean(pool) }, async () => {
   const response = await fetch(`${baseUrl}/api/health/db`);
   assert.equal(response.status, 503);

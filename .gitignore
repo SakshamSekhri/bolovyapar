@@ -12,6 +12,7 @@ npm-debug.log*
 .DS_Store
 .android-sdk/
 .android-avd/
+.gradle-cache/
 .expo-home/
 .npm-cache/
 .tmp/

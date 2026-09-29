@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('api', 'mobile', 'web', 'android')]
+  [ValidateSet('api', 'mobile', 'web', 'android', 'android-build')]
   [string]$Target = 'web',
   [int]$Port = 8082
 )
@@ -29,11 +29,34 @@ New-Item -ItemType Directory -Force -Path $env:TEMP, $env:npm_config_cache, $env
 
 Push-Location $workspace
 try {
-  if ($Target -eq 'android') {
+  if ($Target -in @('android', 'android-build')) {
     $adb = Join-Path $androidSdk 'platform-tools\adb.exe'
     $emulator = Join-Path $androidSdk 'emulator\emulator.exe'
     if (-not (Test-Path -LiteralPath $adb) -or -not (Test-Path -LiteralPath $emulator)) {
       throw 'The Android SDK and emulator must be installed under .android-sdk on E:.'
+    }
+    if ($Target -eq 'android-build') {
+      # Compile before starting the emulator so the native compiler has memory.
+      # Gradle rejects the legacy SDK_HOME variable used by ADB.
+      Remove-Item Env:ANDROID_SDK_HOME -ErrorAction SilentlyContinue
+      $env:GRADLE_USER_HOME = Join-Path $workspace '.gradle-cache'
+      $env:CMAKE_BUILD_PARALLEL_LEVEL = '2'
+      New-Item -ItemType Directory -Force $env:GRADLE_USER_HOME | Out-Null
+      $mobileDir = Join-Path $workspace 'mobile'
+      $nativeDir = Join-Path $mobileDir 'android'
+      if (-not (Test-Path -LiteralPath (Join-Path $nativeDir 'gradlew.bat'))) {
+        Push-Location $mobileDir
+        try {
+          & (Join-Path $workspace 'node_modules\.bin\expo.cmd') prebuild --platform android --no-install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally { Pop-Location }
+      }
+      Push-Location $nativeDir
+      try {
+        & (Join-Path $nativeDir 'gradlew.bat') app:assembleDebug -x lint -x test --configure-on-demand --build-cache "-PreactNativeDevServerPort=$Port" -PreactNativeArchitectures=x86_64 --max-workers=1 --no-parallel
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      } finally { Pop-Location }
+      $env:ANDROID_SDK_HOME = $androidUser
     }
     $devices = & $adb devices
     if (-not ($devices -match '^emulator-\d+\s+device$')) {
@@ -52,7 +75,17 @@ try {
       }
       if (-not $ready) { throw 'Android emulator did not finish booting within 3 minutes.' }
     }
-    & (Join-Path $nodeDir 'npm.cmd') run android -w mobile -- --port $Port --lan
+    if ($Target -eq 'android-build') {
+      $apk = Join-Path $workspace 'mobile\android\app\build\outputs\apk\debug\app-debug.apk'
+      if (-not (Test-Path -LiteralPath $apk)) { throw 'Android build completed without an APK.' }
+      & $adb install -r $apk
+      exit $LASTEXITCODE
+    }
+    # VPN adapters can make Expo advertise a LAN address the emulator cannot reach.
+    # Keep Metro on IPv4 LAN binding, then open it through ADB's localhost reverse tunnel.
+    $env:REACT_NATIVE_PACKAGER_HOSTNAME = '127.0.0.1'
+    & $adb reverse "tcp:$Port" "tcp:$Port" | Out-Null
+    & (Join-Path $nodeDir 'npm.cmd') run start -w mobile -- --dev-client --android --port $Port --lan
     exit $LASTEXITCODE
   }
   & (Join-Path $nodeDir 'npm.cmd') run "dev:$Target"

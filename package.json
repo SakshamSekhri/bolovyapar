@@ -11,7 +11,8 @@
     "dev:api": "npm run dev -w backend",
     "typecheck": "npm run typecheck -w mobile && npm run typecheck -w backend",
     "lint": "npm run lint -w mobile && npm run lint -w backend",
-    "test": "npm run test -w backend"
+    "test": "npm run test -w backend",
+    "verify:auth-db": "node --env-file=backend/.env scripts/verify-milestone2.mjs"
   },
   "devDependencies": {
     "supabase": "^2.118.0"
