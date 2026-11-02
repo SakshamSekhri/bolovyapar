@@ -3,7 +3,7 @@ services:
     name: bolovyapar-api
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build -w backend
+    buildCommand: npm ci --include=dev && npm run build -w backend
     startCommand: node scripts/check-production-env.mjs && npm run start -w backend
     healthCheckPath: /api/health/db
     envVars:
@@ -44,7 +44,7 @@ services:
   - type: web
     name: bolovyapar-web
     runtime: static
-    buildCommand: npm ci && npm run export:web -w mobile
+    buildCommand: npm ci --include=dev && npm run export:web -w mobile
     staticPublishPath: ./mobile/dist
     envVars:
       - key: EXPO_PUBLIC_API_URL
