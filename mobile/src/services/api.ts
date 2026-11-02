@@ -4,9 +4,14 @@ export type ApiHealth = { status: 'ok'; service: string };
 export type DatabaseHealth = { status: 'ok' | 'unavailable'; database: 'connected' | 'not_configured' | 'disconnected' };
 
 const configuredApiUrl = process.env.EXPO_PUBLIC_API_URL?.trim() ?? '';
-export const defaultApiUrl = Platform.OS === 'android'
-  ? configuredApiUrl.replace(/^http:\/\/(?:localhost|127\.0\.0\.1)(?=[:/]|$)/i, 'http://10.0.2.2')
-  : configuredApiUrl;
+const localApiHost = /^http:\/\/(?:localhost|127\.0\.0\.1)(?=[:/]|$)/i;
+const browserHost = Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.hostname : '';
+const androidUsbForwarding = process.env.EXPO_PUBLIC_ANDROID_USB_FORWARDING === 'true';
+export const defaultApiUrl = Platform.OS === 'android' && !androidUsbForwarding
+  ? configuredApiUrl.replace(localApiHost, 'http://10.0.2.2')
+  : browserHost && browserHost !== 'localhost' && browserHost !== '127.0.0.1'
+    ? configuredApiUrl.replace(localApiHost, `http://${browserHost}`)
+    : configuredApiUrl;
 
 async function getJson<T>(baseUrl: string, path: string): Promise<T> {
   let url: URL;

@@ -1,7 +1,9 @@
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import * as Linking from 'expo-linking';
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider, useAuth } from './src/auth/AuthProvider';
 import { AppButton } from './src/components/AppButton';
@@ -11,7 +13,15 @@ import { RetailerDashboardScreen, SupplierDashboardScreen } from './src/screens/
 import { OnboardingScreen } from './src/screens/OnboardingScreen';
 import { PasswordResetScreen } from './src/screens/PasswordResetScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { ProductsScreen } from './src/screens/ProductsScreen';
+import { ContactsScreen } from './src/screens/ContactsScreen';
+import { OrdersScreen } from './src/screens/OrdersScreen';
+import { VoiceOrderScreen } from './src/screens/VoiceOrderScreen';
+import { CallsScreen } from './src/screens/CallsScreen';
+import { callsApi } from './src/services/callsApi';
+import { registerCallNotifications } from './src/services/callNotifications';
 import { signOut } from './src/services/auth';
+import { orderIdFromLink } from './src/services/orderLinks';
 import { colors, spacing } from './src/theme/tokens';
 
 export type RootStackParams = {
@@ -22,9 +32,16 @@ export type RootStackParams = {
   Settings: undefined;
   PasswordReset: undefined;
   Connection: undefined;
+  Products: undefined;
+  Contacts: undefined;
+  Orders: { orderId?: string; openSend?: boolean; notice?: string } | undefined;
+  VoiceOrder: { callId?: string } | undefined;
+  Calls: { callId?: string } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParams>();
+const navigationRef = createNavigationContainerRef<RootStackParams>();
+const pendingOrderKey = 'bolovyapar-pending-order';
 
 export default function App() {
   return (
@@ -36,11 +53,67 @@ export default function App() {
 
 function AppNavigator() {
   const { session, account, loading, error, recoveryMode, refreshAccount } = useAuth();
+  const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
+  const [navigationEpoch, setNavigationEpoch] = useState(0);
+  const lastIncomingCall = useRef<string | null>(null);
+  const incomingCheckInFlight = useRef(false);
+  useEffect(() => {
+    if (!session || !account?.business) return;
+    let active = true;
+    let removeNotifications: (() => void) | undefined;
+    const openCall = (callId: string) => {
+      if (!active || !navigationRef.isReady()) return;
+      lastIncomingCall.current = callId;
+      navigationRef.navigate('Calls', { callId });
+    };
+    void registerCallNotifications(session.access_token, openCall).then((cleanup) => {
+      if (active) removeNotifications = cleanup; else cleanup();
+    });
+    const checkIncoming = () => {
+      if (account.business?.kind !== 'retailer' || !navigationRef.isReady() || incomingCheckInFlight.current) return;
+      incomingCheckInFlight.current = true;
+      void callsApi.list(session.access_token).then(({ calls }) => {
+        const incoming = calls.find((call) => call.status === 'ringing');
+        if (incoming && incoming.id !== lastIncomingCall.current) openCall(incoming.id);
+        if (!incoming) lastIncomingCall.current = null;
+      }).catch(() => {}).finally(() => { incomingCheckInFlight.current = false; });
+    };
+    checkIncoming();
+    const timer = setInterval(checkIncoming, 10000);
+    return () => { active = false; clearInterval(timer); removeNotifications?.(); };
+  }, [session, account?.business, navigationEpoch]);
+  useEffect(() => {
+    const capture = (url: string) => {
+      const orderId = orderIdFromLink(url);
+      if (!orderId) return;
+      setPendingOrderId(orderId);
+      if (Platform.OS === 'web') window.sessionStorage.setItem(pendingOrderKey, orderId);
+    };
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      capture(window.location.href);
+      const saved = window.sessionStorage.getItem(pendingOrderKey);
+      if (saved && orderIdFromLink(`bolovyapar://order/${saved}`)) setPendingOrderId(saved);
+    }
+    void Linking.getInitialURL().then((url) => { if (url) capture(url); });
+    const subscription = Linking.addEventListener('url', ({ url }) => capture(url));
+    return () => subscription.remove();
+  }, []);
+  useEffect(() => {
+    if (loading || recoveryMode || error || !session || !account?.business || !pendingOrderId || !navigationRef.isReady()) return;
+    navigationRef.navigate('Orders', { orderId: pendingOrderId, notice: 'Opened from order QR code.' });
+    setPendingOrderId(null);
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      window.sessionStorage.removeItem(pendingOrderKey);
+      const clean = new URL(window.location.href);
+      clean.searchParams.delete('order');
+      window.history.replaceState(window.history.state, '', clean.pathname + clean.search + clean.hash);
+    }
+  }, [session, account?.business, loading, recoveryMode, error, pendingOrderId, navigationEpoch]);
   if (session && recoveryMode) return <NavigationContainer><StatusBar style="dark" /><Stack.Navigator><Stack.Screen name="PasswordReset" component={PasswordResetScreen} options={{ headerShown: false }} /></Stack.Navigator></NavigationContainer>;
   if (loading) return <View style={styles.center}><ActivityIndicator color={colors.primary} size="large" /><Text style={styles.status}>Loading your workspace…</Text></View>;
   if (session && error) return <View style={styles.center}><Text accessibilityRole="alert" style={styles.error}>{error}</Text><View style={styles.actions}><AppButton title="Retry" onPress={refreshAccount} /><AppButton title="Sign out" variant="secondary" onPress={() => void signOut()} /></View></View>;
 
-  return <NavigationContainer>
+  return <NavigationContainer ref={navigationRef} onReady={() => setNavigationEpoch((epoch) => epoch + 1)}>
     <StatusBar style="dark" />
     <Stack.Navigator screenOptions={{
       headerStyle: { backgroundColor: colors.background }, headerTintColor: colors.ink,
@@ -52,10 +125,17 @@ function AppNavigator() {
               <Stack.Screen name="SupplierDashboard" component={SupplierDashboardScreen} options={{ headerShown: false }} />
               <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Profile settings' }} />
               <Stack.Screen name="Connection" component={ConnectionScreen} options={{ title: 'Connection check' }} />
+              <Stack.Screen name="Products" component={ProductsScreen} options={{ title: 'Products' }} />
+              <Stack.Screen name="Contacts" component={ContactsScreen} options={{ title: 'Retailers' }} />
+              <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: 'Orders and billing' }} />
+              <Stack.Screen name="VoiceOrder" component={VoiceOrderScreen} options={{ title: 'Voice to order' }} />
+              <Stack.Screen name="Calls" component={CallsScreen} options={{ title: 'Retailer calls' }} />
             </> : <>
               <Stack.Screen name="RetailerDashboard" component={RetailerDashboardScreen} options={{ headerShown: false }} />
               <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Profile settings' }} />
               <Stack.Screen name="Connection" component={ConnectionScreen} options={{ title: 'Connection check' }} />
+              <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: 'Bills and orders' }} />
+              <Stack.Screen name="Calls" component={CallsScreen} options={{ title: 'Supplier calls' }} />
             </>}
     </Stack.Navigator>
   </NavigationContainer>;

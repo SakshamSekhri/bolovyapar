@@ -11,7 +11,7 @@ export const pool = env.DATABASE_URL
       connectionString: env.DATABASE_URL,
       ssl: supabaseCa ? { ca: supabaseCa, rejectUnauthorized: true } : false,
       max: 5,
-      connectionTimeoutMillis: 5000,
+      connectionTimeoutMillis: 15000,
       idleTimeoutMillis: 30000
     })
   : null;

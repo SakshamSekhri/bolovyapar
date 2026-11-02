@@ -12,9 +12,20 @@
     "typecheck": "npm run typecheck -w mobile && npm run typecheck -w backend",
     "lint": "npm run lint -w mobile && npm run lint -w backend",
     "test": "npm run test -w backend",
-    "verify:auth-db": "node --env-file=backend/.env scripts/verify-milestone2.mjs"
+    "verify:auth-db": "node --env-file=backend/.env scripts/verify-milestone2.mjs",
+    "verify:commerce-db": "node --env-file=backend/.env scripts/verify-commerce-db.mjs",
+    "verify:commerce-api": "node --env-file=backend/.env scripts/verify-commerce-api.mjs",
+    "verify:voice-api": "node --env-file=backend/.env scripts/verify-voice-api.mjs",
+    "create:synthetic-voice": "node --env-file=backend/.env scripts/create-synthetic-voice-sample.mjs",
+    "evaluate:asr": "node --env-file=backend/.env scripts/evaluate-asr.mjs"
   },
   "devDependencies": {
     "supabase": "^2.118.0"
+  },
+  "overrides": {
+    "body-parser": "^2.4.0",
+    "node-forge": "^1.4.2",
+    "shell-quote": "^1.12.0",
+    "source-map-js": "^1.2.2"
   }
 }

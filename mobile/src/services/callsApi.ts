@@ -1,0 +1,37 @@
+import { defaultApiUrl } from './api';
+import { authenticatedFetch } from './authenticatedFetch';
+
+export type Call = {
+  id: string; status: 'ringing' | 'active' | 'declined' | 'missed' | 'ended' | 'failed';
+  supplier_name: string; retailer_name: string; created_at: string; answered_at: string | null; ended_at: string | null;
+  supplier_consent_at: string | null; retailer_consent_at: string | null;
+  recording_status: 'none' | 'starting' | 'recording' | 'stopping' | 'processing' | 'ready' | 'failed';
+  recording_error: string | null; transcript: string | null; extracted_order: unknown;
+};
+
+async function request<T>(token: string, path: string, method = 'GET', body?: object): Promise<T> {
+  if (!defaultApiUrl) throw new Error('Set EXPO_PUBLIC_API_URL to your backend address');
+  const response = await authenticatedFetch(token, `${defaultApiUrl.replace(/\/$/, '')}/api/account/calls${path}`,
+    { method, cache: 'no-store', headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined });
+  if (response.status === 204) return undefined as T;
+  const result = await response.json();
+  if (!response.ok) throw new Error(result?.error?.message ?? `Call API returned ${response.status}`);
+  return result as T;
+}
+
+export const callsApi = {
+  status: (token: string) => request<{ configured: boolean; recording_configured: boolean; push_configured: boolean }>(token, '/status'),
+  retailers: (token: string) => request<{ retailers: { id: string; name: string }[] }>(token, '/retailers'),
+  list: (token: string) => request<{ calls: Call[] }>(token, '/'),
+  get: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}`),
+  create: (token: string, retailer_business_id: string) => request<{ call: Call }>(token, '/', 'POST', { retailer_business_id }),
+  respond: (token: string, id: string, accept: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/respond`, 'POST', { accept }),
+  joinToken: (token: string, id: string) => request<{ token: string; url: string }>(token, `/${encodeURIComponent(id)}/token`),
+  consent: (token: string, id: string, consent: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/consent`, 'POST', { consent }),
+  end: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/end`, 'POST'),
+  pushToken: (token: string, deviceToken: string) =>
+    request<void>(token, '/push-token', 'PUT', { token: deviceToken, platform: 'android' }),
+  removePushToken: (token: string, deviceToken: string) =>
+    request<void>(token, '/push-token', 'DELETE', { token: deviceToken })
+};

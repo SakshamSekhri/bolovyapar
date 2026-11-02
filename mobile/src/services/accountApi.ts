@@ -1,4 +1,5 @@
 import { defaultApiUrl } from './api';
+import { authenticatedFetch } from './authenticatedFetch';
 
 export type BusinessKind = 'supplier' | 'retailer';
 export type Business = {
@@ -28,9 +29,9 @@ async function request<T>(token: string, path: string, method = 'GET', body?: ob
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 12000);
   try {
-    const response = await fetch(`${defaultApiUrl.replace(/\/$/, '')}/api/account${path}`, {
+    const response = await authenticatedFetch(token, `${defaultApiUrl.replace(/\/$/, '')}/api/account${path}`, {
       method, signal: controller.signal,
-      headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined
     });
     const result: unknown = await response.json();

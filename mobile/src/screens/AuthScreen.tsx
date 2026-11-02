@@ -5,6 +5,7 @@ import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
 import { AppField } from '../components/AppField';
 import { Screen } from '../components/Screen';
+import { useAuth } from '../auth/AuthProvider';
 import { signIn, signInWithGoogle, signUp, sendPasswordReset } from '../services/auth';
 import { isSupabaseConfigured, supabase } from '../services/supabase';
 import { colors, spacing, type } from '../theme/tokens';
@@ -12,6 +13,7 @@ import { colors, spacing, type } from '../theme/tokens';
 type Mode = 'login' | 'signup' | 'forgot' | 'verify';
 
 export function AuthScreen() {
+  const { error: authError } = useAuth();
   const canOpenAuthLinks = Platform.OS === 'web' || Constants.appOwnership !== 'expo';
   const [mode, setMode] = useState<Mode>('login');
   const [email, setEmail] = useState('');
@@ -88,7 +90,7 @@ export function AuthScreen() {
           })} /> : null}
           {busy ? <ActivityIndicator color={colors.primary} /> : null}
           {message ? <Text accessibilityRole="alert" style={styles.message}>{message}</Text> : null}
-          {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
+          {error || authError ? <Text accessibilityRole="alert" style={styles.error}>{error ?? authError}</Text> : null}
           {!isSupabaseConfigured ? <Text style={styles.error}>Add the public Supabase URL and publishable key to mobile/.env.</Text> : null}
           {mode === 'login' ? <>
             <Text onPress={() => switchMode('forgot')} accessibilityRole="button" style={styles.link}>Forgot password?</Text>

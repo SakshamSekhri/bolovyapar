@@ -12,11 +12,15 @@ export const app = express();
 app.disable('x-powered-by');
 app.use(helmet());
 app.use(pinoHttp({ logger }));
-const corsOrigin = env.CORS_ORIGIN ?? (env.NODE_ENV === 'development' ? /^http:\/\/(localhost|127\.0\.0\.1):8081$/ : undefined);
+const corsOrigin = env.CORS_ORIGIN?.split(',').map((origin) => origin.trim())
+  ?? (env.NODE_ENV === 'development' ? /^http:\/\/(localhost|127\.0\.0\.1):8081$/ : undefined);
 if (corsOrigin) app.use(cors({ origin: corsOrigin }));
 app.use(express.json({ limit: '1mb' }));
 app.use('/api/health', healthRouter);
-app.use('/api/account', accountRouter);
+app.use('/api/account', (_request, response, next) => {
+  response.setHeader('Cache-Control', 'no-store');
+  next();
+}, accountRouter);
 
 app.use((_request, response) => {
   response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Route not found' } });

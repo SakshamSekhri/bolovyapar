@@ -16,6 +16,13 @@ npm-debug.log*
 .expo-home/
 .npm-cache/
 .tmp/
+tmp/
+output/
+bolovypar-clean.zip
+backups/
 .tools/
+.config/
 .dotslash-cache/
 .verify-android/
+mobile/google-services.json
+backend/firebase-service-account.json

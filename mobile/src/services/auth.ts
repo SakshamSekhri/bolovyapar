@@ -89,6 +89,11 @@ export async function updatePassword(password: string) {
 }
 
 export async function signOut() {
+  const { data } = await requireClient().auth.getSession();
+  if (data.session) {
+    const { unregisterCallNotifications } = await import('./callNotifications');
+    await unregisterCallNotifications(data.session.access_token).catch(() => {});
+  }
   const result = await requireClient().auth.signOut();
   if (result.error) throw result.error;
 }

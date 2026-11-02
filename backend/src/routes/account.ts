@@ -2,6 +2,11 @@ import { Router, type Response } from 'express';
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { logger } from '../config/logger.js';
+import { commerceRouter } from './commerce.js';
+import { voiceRouter } from './voice.js';
+import { callsRouter } from './calls.js';
+import { operationsRouter } from './operations.js';
 
 export const accountRouter = Router();
 
@@ -30,6 +35,11 @@ accountRouter.use(async (request, response, next) => {
   try {
     const { data, error } = await authClient.auth.getUser(match[1]);
     if (error || !data.user) {
+      logger.warn({ code: error?.code, status: error?.status, message: error?.message }, 'Supabase rejected account session');
+      if (error?.status === 0) {
+        response.status(503).json({ error: { code: 'AUTH_UNAVAILABLE', message: 'Could not reach Supabase Auth. Please try again shortly.' } });
+        return;
+      }
       response.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Session is invalid or expired' } });
       return;
     }
@@ -157,3 +167,8 @@ accountRouter.post('/links/:id/respond', async (request, response) => {
   if (result.error) return dataFailure(response, result.error);
   response.json({ link: result.data });
 });
+
+accountRouter.use('/commerce', commerceRouter);
+accountRouter.use('/operations', operationsRouter);
+accountRouter.use('/voice', voiceRouter);
+accountRouter.use('/calls', callsRouter);
