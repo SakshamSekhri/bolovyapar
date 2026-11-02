@@ -6,9 +6,13 @@ export type DatabaseHealth = { status: 'ok' | 'unavailable'; database: 'connecte
 const configuredApiUrl = process.env.EXPO_PUBLIC_API_URL?.trim() ?? '';
 const localApiHost = /^http:\/\/(?:localhost|127\.0\.0\.1)(?=[:/]|$)/i;
 const browserHost = Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.hostname : '';
+const secureBrowserOrigin = Platform.OS === 'web' && typeof window !== 'undefined' && window.location.protocol === 'https:'
+  ? window.location.origin : '';
 const androidUsbForwarding = process.env.EXPO_PUBLIC_ANDROID_USB_FORWARDING === 'true';
 export const defaultApiUrl = Platform.OS === 'android' && !androidUsbForwarding
   ? configuredApiUrl.replace(localApiHost, 'http://10.0.2.2')
+  : secureBrowserOrigin && (!configuredApiUrl || localApiHost.test(configuredApiUrl))
+    ? secureBrowserOrigin
   : browserHost && browserHost !== 'localhost' && browserHost !== '127.0.0.1'
     ? configuredApiUrl.replace(localApiHost, `http://${browserHost}`)
     : configuredApiUrl;

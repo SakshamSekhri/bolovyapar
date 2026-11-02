@@ -33,3 +33,5 @@ const errorHandler: ErrorRequestHandler = (error: unknown, _request, response, _
 };
 
 app.use(errorHandler);
+
+export default app;
