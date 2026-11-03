@@ -23,7 +23,7 @@ export type Order = { id: string; status: 'draft' | 'confirmed' | 'invoiced'; pa
   created_at: string; updated_at: string; confirmed_at: string | null };
 export type OrderDetail = { order: Order; lines: OrderLine[]; can_edit: boolean };
 export type DocumentKind = 'confirmation' | 'invoice';
-export type PdfDocument = { filename: string; blob: Blob };
+export type PdfDocument = { filename: string; blob?: Blob; bytes?: Uint8Array };
 export type SentBill = { id: string; order_id: string; recipient_retailer_business_id: string;
   recipient_name: string; document_kind: DocumentKind; sent_at: string };
 export type ReceivedBill = { id: string; order_id: string; document_kind: DocumentKind; sent_at: string;
@@ -87,7 +87,19 @@ async function fetchPdf(token: string, path: string, filename: string): Promise<
     const result = await response.json();
     throw new Error(result.error?.message ?? 'Could not download PDF');
   }
-  return { filename, blob: await response.blob() };
+  // React Native's Blob lacks arrayBuffer(); keep native PDFs as response bytes.
+  return Platform.OS === 'web' ? { filename, blob: await response.blob() }
+    : { filename, bytes: new Uint8Array(await response.arrayBuffer()) };
+}
+
+function pdfBytes(pdf: PdfDocument): Uint8Array {
+  if (!pdf.bytes) throw new Error('PDF data is unavailable');
+  return pdf.bytes;
+}
+
+function pdfBlob(pdf: PdfDocument): Blob {
+  if (!pdf.blob) throw new Error('PDF data is unavailable');
+  return pdf.blob;
 }
 
 async function savePdfOnAndroid(pdf: PdfDocument): Promise<boolean> {
@@ -96,7 +108,7 @@ async function savePdfOnAndroid(pdf: PdfDocument): Promise<boolean> {
     StorageAccessFramework.getUriForDirectoryInRoot('Documents'));
   if (!permission.granted) return false;
   const cacheFile = new File(Paths.cache, pdf.filename);
-  cacheFile.write(new Uint8Array(await pdf.blob.arrayBuffer()));
+  cacheFile.write(pdfBytes(pdf));
   const savedUri = await StorageAccessFramework.createFileAsync(
     permission.directoryUri, pdf.filename.replace(/\.pdf$/i, ''), 'application/pdf');
   try {
@@ -110,7 +122,7 @@ async function savePdfOnAndroid(pdf: PdfDocument): Promise<boolean> {
 
 function downloadPdf(pdf: PdfDocument): boolean | Promise<boolean> {
   if (Platform.OS !== 'web') return savePdfOnAndroid(pdf);
-  const objectUrl = URL.createObjectURL(pdf.blob);
+  const objectUrl = URL.createObjectURL(pdfBlob(pdf));
   const anchor = document.createElement('a');
   anchor.href = objectUrl;
   anchor.download = pdf.filename;
@@ -124,7 +136,7 @@ function downloadPdf(pdf: PdfDocument): boolean | Promise<boolean> {
 function canSharePdf(pdf: PdfDocument) {
   if (Platform.OS !== 'web' || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') return false;
   try {
-    const file = new globalThis.File([pdf.blob], pdf.filename, { type: 'application/pdf' });
+    const file = new globalThis.File([pdfBlob(pdf)], pdf.filename, { type: 'application/pdf' });
     return navigator.canShare({ files: [file] });
   } catch { return false; }
 }
@@ -132,13 +144,13 @@ function canSharePdf(pdf: PdfDocument) {
 async function sharePdf(pdf: PdfDocument) {
   if (Platform.OS === 'web') {
     if (!canSharePdf(pdf)) throw new Error('Direct PDF sharing is unavailable in this browser');
-    const file = new globalThis.File([pdf.blob], pdf.filename, { type: 'application/pdf' });
+    const file = new globalThis.File([pdfBlob(pdf)], pdf.filename, { type: 'application/pdf' });
     await navigator.share({ files: [file], title: pdf.filename });
     return;
   }
   if (!await Sharing.isAvailableAsync()) throw new Error('Sharing is unavailable on this device');
   const file = new File(Paths.cache, pdf.filename);
-  file.write(new Uint8Array(await pdf.blob.arrayBuffer()));
+  file.write(pdfBytes(pdf));
   await Sharing.shareAsync(file.uri, { mimeType: 'application/pdf', dialogTitle: 'Share PDF' });
 }
 
