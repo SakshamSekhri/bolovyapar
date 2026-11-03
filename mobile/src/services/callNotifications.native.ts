@@ -7,7 +7,7 @@ Notifications.setNotificationHandler({ handleNotification: async () => ({
 }) });
 
 export async function registerCallNotifications(token: string, onCall: (id: string) => void) {
-  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('bolovyapar-calls-v3', {
+  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('bolovyapar-calls-v4', {
     name: 'BoloVyapar calls', importance: Notifications.AndroidImportance.MAX,
     sound: 'call_ring.wav', enableVibrate: true, vibrationPattern: [0, 250, 200, 250]
   });

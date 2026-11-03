@@ -51,7 +51,7 @@ export async function notifyCall(userId: string, kind: 'incoming' | 'cancelled' 
         body: JSON.stringify({ message: { token,
           notification: { title, body: kind === 'incoming' ? 'Tap to accept or decline the call' : kind === 'draft_ready'
             ? 'Review the extracted order before saving it' : 'Call ended' },
-          data: { kind, call_id: callId }, android: { priority: 'HIGH', notification: { channel_id: 'bolovyapar-calls-v3' } } } }),
+          data: { kind, call_id: callId }, android: { priority: 'HIGH', notification: { channel_id: 'bolovyapar-calls-v4' } } } }),
         signal: AbortSignal.timeout(10000)
       });
       if (!response.ok) logger.warn({ status: response.status, kind }, 'FCM call notification failed');

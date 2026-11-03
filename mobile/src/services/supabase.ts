@@ -7,11 +7,15 @@ import { AppState, Platform } from 'react-native';
 if (Platform.OS !== 'web') {
   // Supabase's PKCE flow uses Web Crypto. React Native exposes `crypto` without
   // these methods, so provide the native implementations before OAuth starts.
-  if (typeof globalThis.crypto.getRandomValues !== 'function') {
-    Object.assign(globalThis.crypto, { getRandomValues: ExpoCrypto.getRandomValues });
+  const nativeCrypto = globalThis.crypto ?? {};
+  if (!globalThis.crypto) {
+    Object.defineProperty(globalThis, 'crypto', { value: nativeCrypto, configurable: true });
   }
-  if (typeof globalThis.crypto.subtle?.digest !== 'function') {
-    Object.assign(globalThis.crypto, { subtle: {
+  if (typeof nativeCrypto.getRandomValues !== 'function') {
+    Object.assign(nativeCrypto, { getRandomValues: ExpoCrypto.getRandomValues });
+  }
+  if (typeof nativeCrypto.subtle?.digest !== 'function') {
+    Object.assign(nativeCrypto, { subtle: {
       digest: (algorithm: string, data: BufferSource) => {
         if (algorithm !== 'SHA-256') throw new Error(`Unsupported PKCE digest: ${algorithm}`);
         return ExpoCrypto.digest(ExpoCrypto.CryptoDigestAlgorithm.SHA256, data);
