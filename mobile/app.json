@@ -36,7 +36,7 @@
       "expo-sqlite",
       "expo-secure-store",
       "expo-web-browser",
-      "expo-notifications",
+      ["expo-notifications", { "sounds": ["./assets/call_ring.wav"] }],
       "@livekit/react-native-expo-plugin",
       "@config-plugins/react-native-webrtc",
       ["expo-audio", { "microphonePermission": "Allow BoloVyapar to record a voice order with your consent." }]
