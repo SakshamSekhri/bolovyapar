@@ -1,4 +1,5 @@
 import { File, Paths } from 'expo-file-system';
+import { EncodingType, StorageAccessFramework } from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { Linking, Platform } from 'react-native';
 import { defaultApiUrl } from './api';
@@ -89,8 +90,26 @@ async function fetchPdf(token: string, path: string, filename: string): Promise<
   return { filename, blob: await response.blob() };
 }
 
-function downloadPdf(pdf: PdfDocument) {
-  if (Platform.OS !== 'web') throw new Error('Use the device share sheet to save this PDF');
+async function savePdfOnAndroid(pdf: PdfDocument): Promise<boolean> {
+  if (Platform.OS !== 'android') throw new Error('Save this PDF through the share sheet');
+  const permission = await StorageAccessFramework.requestDirectoryPermissionsAsync(
+    StorageAccessFramework.getUriForDirectoryInRoot('Documents'));
+  if (!permission.granted) return false;
+  const cacheFile = new File(Paths.cache, pdf.filename);
+  cacheFile.write(new Uint8Array(await pdf.blob.arrayBuffer()));
+  const savedUri = await StorageAccessFramework.createFileAsync(
+    permission.directoryUri, pdf.filename.replace(/\.pdf$/i, ''), 'application/pdf');
+  try {
+    await StorageAccessFramework.writeAsStringAsync(savedUri, await cacheFile.base64(), { encoding: EncodingType.Base64 });
+  } catch (error) {
+    await StorageAccessFramework.deleteAsync(savedUri, { idempotent: true }).catch(() => {});
+    throw error;
+  }
+  return true;
+}
+
+function downloadPdf(pdf: PdfDocument): boolean | Promise<boolean> {
+  if (Platform.OS !== 'web') return savePdfOnAndroid(pdf);
   const objectUrl = URL.createObjectURL(pdf.blob);
   const anchor = document.createElement('a');
   anchor.href = objectUrl;
@@ -99,6 +118,7 @@ function downloadPdf(pdf: PdfDocument) {
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+  return true;
 }
 
 function canSharePdf(pdf: PdfDocument) {

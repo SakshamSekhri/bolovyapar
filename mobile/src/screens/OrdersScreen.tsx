@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { ActivityIndicator, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import QRCode from 'react-native-qrcode-svg';
 import type { RootStackParams } from '../../App';
@@ -246,11 +246,16 @@ export function OrdersScreen({ navigation, route }: Props) {
     setBusy(true); setError(null);
     try {
       const pdf = await commerceApi.pdf(session.access_token, detail.order, kind);
-      if (share) setShareDocument(pdf);
-      else if (Platform.OS === 'web') commerceApi.downloadPdf(pdf);
-      else await commerceApi.sharePdf(pdf);
+      if (share && Platform.OS === 'web') setShareDocument(pdf);
+      else if (share) await commerceApi.sharePdf(pdf);
+      else if (await commerceApi.downloadPdf(pdf) && Platform.OS !== 'web')
+        setMessage(`${pdf.filename} saved to the folder you selected.`);
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not open PDF'); }
+    catch (cause) {
+      const explanation = cause instanceof Error ? cause.message : 'Could not open PDF';
+      setError(explanation);
+      if (Platform.OS !== 'web') Alert.alert('PDF action failed', explanation);
+    }
     finally { setBusy(false); }
   }
   async function sendBill() {
@@ -269,17 +274,27 @@ export function OrdersScreen({ navigation, route }: Props) {
     setBusy(true); setError(null);
     try {
       const pdf = await commerceApi.deliveryPdf(session.access_token, bill);
-      if (share) setShareDocument(pdf);
-      else if (Platform.OS === 'web') commerceApi.downloadPdf(pdf);
-      else await commerceApi.sharePdf(pdf);
+      if (share && Platform.OS === 'web') setShareDocument(pdf);
+      else if (share) await commerceApi.sharePdf(pdf);
+      else if (await commerceApi.downloadPdf(pdf) && Platform.OS !== 'web')
+        setMessage(`${pdf.filename} saved to the folder you selected.`);
     }
-    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not open received bill'); }
+    catch (cause) {
+      const explanation = cause instanceof Error ? cause.message : 'Could not open received bill';
+      setError(explanation);
+      if (Platform.OS !== 'web') Alert.alert('PDF action failed', explanation);
+    }
     finally { setBusy(false); }
   }
   async function chooseDeviceShare() {
     if (!shareDocument) return;
+    const document = shareDocument;
     setBusy(true); setError(null);
-    try { await commerceApi.sharePdf(shareDocument); setShareDocument(null); }
+    if (Platform.OS !== 'web') {
+      setShareDocument(null);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    try { await commerceApi.sharePdf(document); setShareDocument(null); }
     catch (cause) {
       if (!(cause instanceof Error && cause.name === 'AbortError'))
         setError(cause instanceof Error ? cause.message : 'Could not share PDF');
@@ -519,10 +534,10 @@ export function OrdersScreen({ navigation, route }: Props) {
           {Platform.OS === 'web' ? <>
             {shareDocument && commerceApi.canSharePdf(shareDocument)
               ? <AppButton title="Choose an app on this device" disabled={busy} onPress={() => void chooseDeviceShare()} /> : null}
-            <AppButton title="WhatsApp Web" disabled={busy} onPress={() => chooseWebShare('whatsapp')} />
-            <AppButton title="Gmail" disabled={busy} onPress={() => chooseWebShare('gmail')} />
-            <AppButton title="Other email app" disabled={busy} onPress={() => chooseWebShare('email')} />
-            <AppButton title="Download PDF" variant="secondary" disabled={busy} onPress={() => chooseWebShare('download')} />
+            <AppButton title="WhatsApp Web" disabled={busy} onPress={() => void chooseWebShare('whatsapp')} />
+            <AppButton title="Gmail" disabled={busy} onPress={() => void chooseWebShare('gmail')} />
+            <AppButton title="Other email app" disabled={busy} onPress={() => void chooseWebShare('email')} />
+            <AppButton title="Download PDF" variant="secondary" disabled={busy} onPress={() => void chooseWebShare('download')} />
             <Text style={styles.muted}>For WhatsApp Web or Gmail, the PDF downloads first. Attach it in the new tab before sending.</Text>
           </> : <AppButton title="Choose WhatsApp, Gmail, or another app" disabled={busy} onPress={() => void chooseDeviceShare()} />}
           <AppButton title="Cancel" variant="secondary" onPress={() => setShareDocument(null)} />
