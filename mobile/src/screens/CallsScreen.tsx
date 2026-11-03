@@ -35,6 +35,7 @@ export function CallsScreen({ route, navigation }: Props) {
   const audio = useRef<CallAudio | null>(null);
   const refreshing = useRef(false);
   const loadingSetup = useRef(false);
+  const autoJoinStarted = useRef<string | null>(null);
   const selected = calls.find((call) => call.id === selectedId);
 
   const refresh = useCallback(async () => {
@@ -72,6 +73,11 @@ export function CallsScreen({ route, navigation }: Props) {
   }, [session, supplier, refresh]));
 
   useEffect(() => { if (route.params?.callId) setSelectedId(route.params.callId); }, [route.params?.callId]);
+  useEffect(() => {
+    if (!route.params?.autoJoin || selected?.status !== 'active' || autoJoinStarted.current === selected.id || audio.current) return;
+    autoJoinStarted.current = selected.id;
+    void connect(selected.id).catch((cause) => setError(message(cause)));
+  }, [route.params?.autoJoin, selected?.id, selected?.status]);
   useEffect(() => {
     if (selected && !['ringing','active'].includes(selected.status) && audio.current) {
       const current = audio.current; audio.current = null;

@@ -46,12 +46,13 @@ export async function notifyCall(userId: string, kind: 'incoming' | 'cancelled' 
     if (!devices.rows.length) return;
     const accessToken = await firebaseAccessToken();
     await Promise.all(devices.rows.map(async ({ token }) => {
+      const callSignal = kind === 'incoming' || kind === 'cancelled';
       const response = await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`, {
         method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: { token,
-          notification: { title, body: kind === 'incoming' ? 'Tap to accept or decline the call' : kind === 'draft_ready'
-            ? 'Review the extracted order before saving it' : 'Call ended' },
-          data: { kind, call_id: callId }, android: { priority: 'HIGH', notification: { channel_id: 'bolovyapar-calls-v4' } } } }),
+          ...(callSignal ? {} : { notification: { title, body: 'Review the extracted order before saving it' } }),
+          data: { kind, call_id: callId, caller_name: kind === 'incoming' ? title.replace(/^Call from /, '') : '' },
+          android: { priority: 'HIGH', ...(callSignal ? {} : { notification: { channel_id: 'bolovyapar-calls-v4' } }) } } }),
         signal: AbortSignal.timeout(10000)
       });
       if (!response.ok) logger.warn({ status: response.status, kind }, 'FCM call notification failed');

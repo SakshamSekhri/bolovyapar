@@ -19,7 +19,8 @@
         "android.permission.CHANGE_NETWORK_STATE",
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_CONNECT",
-        "android.permission.POST_NOTIFICATIONS"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.USE_FULL_SCREEN_INTENT"
       ],
       "adaptiveIcon": {
         "backgroundColor": "#006B60",
@@ -37,6 +38,7 @@
       "expo-secure-store",
       "expo-web-browser",
       ["expo-notifications", { "sounds": ["./assets/call_ring.wav"] }],
+      "./plugins/withIncomingCalls",
       "@livekit/react-native-expo-plugin",
       "@config-plugins/react-native-webrtc",
       ["expo-audio", { "microphonePermission": "Allow BoloVyapar to record a voice order with your consent." }]

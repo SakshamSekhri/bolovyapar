@@ -36,7 +36,7 @@ export type RootStackParams = {
   Contacts: undefined;
   Orders: { orderId?: string; openSend?: boolean; notice?: string } | undefined;
   VoiceOrder: { callId?: string } | undefined;
-  Calls: { callId?: string } | undefined;
+  Calls: { callId?: string; autoJoin?: boolean } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParams>();
@@ -54,6 +54,7 @@ export default function App() {
 function AppNavigator() {
   const { session, account, loading, error, recoveryMode, refreshAccount } = useAuth();
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
+  const [pendingCallAction, setPendingCallAction] = useState<{ id: string; action: 'accept' | 'decline' } | null>(null);
   const [navigationEpoch, setNavigationEpoch] = useState(0);
   const lastIncomingCall = useRef<string | null>(null);
   const incomingCheckInFlight = useRef(false);
@@ -84,6 +85,16 @@ function AppNavigator() {
   }, [session, account?.business, navigationEpoch]);
   useEffect(() => {
     const capture = (url: string) => {
+      try {
+        const parsed = new URL(url);
+        const callId = parsed.protocol === 'bolovyapar:' && parsed.hostname === 'call'
+          ? parsed.pathname.replace(/^\//, '') : '';
+        const action = parsed.searchParams.get('action');
+        if (/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(callId) && (action === 'accept' || action === 'decline')) {
+          setPendingCallAction({ id: callId, action });
+          return;
+        }
+      } catch { /* Ignore links that are not app URLs. */ }
       const orderId = orderIdFromLink(url);
       if (!orderId) return;
       setPendingOrderId(orderId);
@@ -98,6 +109,14 @@ function AppNavigator() {
     const subscription = Linking.addEventListener('url', ({ url }) => capture(url));
     return () => subscription.remove();
   }, []);
+  useEffect(() => {
+    if (!session || !account?.business || !pendingCallAction || !navigationRef.isReady()) return;
+    const { id, action } = pendingCallAction;
+    setPendingCallAction(null);
+    void callsApi.respond(session.access_token, id, action === 'accept')
+      .catch(() => {})
+      .finally(() => navigationRef.navigate('Calls', { callId: id, autoJoin: action === 'accept' }));
+  }, [session, account?.business, pendingCallAction, navigationEpoch]);
   useEffect(() => {
     if (loading || recoveryMode || error || !session || !account?.business || !pendingOrderId || !navigationRef.isReady()) return;
     navigationRef.navigate('Orders', { orderId: pendingOrderId, notice: 'Opened from order QR code.' });
