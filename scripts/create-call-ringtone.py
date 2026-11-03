@@ -22,7 +22,7 @@ with wave.open(str(output), "wb") as audio:
             level = 0.0
         else:
             edge = min(pulse, 2.0 - pulse, 0.025) / 0.025
-            level = 0.3 * edge * (
+            level = 0.8 * edge * (
                 math.sin(2 * math.pi * 440 * time)
                 + 0.45 * math.sin(2 * math.pi * 554 * time)
             ) / 1.45

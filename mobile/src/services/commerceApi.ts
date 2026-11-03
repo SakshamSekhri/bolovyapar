@@ -157,7 +157,10 @@ export const commerceApi = {
     if (Platform.OS === 'web') {
       const file = sample.file ?? new globalThis.File([await (await fetch(sample.uri)).blob()], sample.name, { type: sample.mimeType });
       body.append('audio', file, sample.name);
-    } else body.append('audio', { uri: sample.uri, name: sample.name, type: sample.mimeType } as unknown as Blob);
+    } else {
+      // Expo's native fetch encodes file bytes; React Native's { uri } FormData part is unsupported there.
+      body.append('audio', new File(sample.uri) as unknown as Blob, sample.name);
+    }
     body.append('consent', 'true');
     const response = await authenticatedFetch(token, `${defaultApiUrl.replace(/\/$/, '')}/api/account/voice/process`, {
       method: 'POST', body

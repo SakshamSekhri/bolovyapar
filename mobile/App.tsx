@@ -54,7 +54,10 @@ export default function App() {
 function AppNavigator() {
   const { session, account, loading, error, recoveryMode, refreshAccount } = useAuth();
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
-  const [pendingCallAction, setPendingCallAction] = useState<{ id: string; action: 'accept' | 'decline' } | null>(null);
+  const [pendingCallAction, setPendingCallAction] = useState<{ id: string; action: 'accept' | 'decline'; caller: string } | null>(null);
+  const [readyCall, setReadyCall] = useState<{ id: string; autoJoin: boolean } | null>(null);
+  const [callTransitionError, setCallTransitionError] = useState<string | null>(null);
+  const [initialUrlChecked, setInitialUrlChecked] = useState(Platform.OS === 'web');
   const [navigationEpoch, setNavigationEpoch] = useState(0);
   const lastIncomingCall = useRef<string | null>(null);
   const incomingCheckInFlight = useRef(false);
@@ -91,7 +94,9 @@ function AppNavigator() {
           ? parsed.pathname.replace(/^\//, '') : '';
         const action = parsed.searchParams.get('action');
         if (/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(callId) && (action === 'accept' || action === 'decline')) {
-          setPendingCallAction({ id: callId, action });
+          setReadyCall(null);
+          setCallTransitionError(null);
+          setPendingCallAction({ id: callId, action, caller: (parsed.searchParams.get('caller') ?? 'Your caller').slice(0, 80) });
           return;
         }
       } catch { /* Ignore links that are not app URLs. */ }
@@ -105,18 +110,29 @@ function AppNavigator() {
       const saved = window.sessionStorage.getItem(pendingOrderKey);
       if (saved && orderIdFromLink(`bolovyapar://order/${saved}`)) setPendingOrderId(saved);
     }
-    void Linking.getInitialURL().then((url) => { if (url) capture(url); });
+    void Linking.getInitialURL().then((url) => { if (url) capture(url); }).catch(() => {})
+      .finally(() => setInitialUrlChecked(true));
     const subscription = Linking.addEventListener('url', ({ url }) => capture(url));
     return () => subscription.remove();
   }, []);
   useEffect(() => {
-    if (!session || !account?.business || !pendingCallAction || !navigationRef.isReady()) return;
+    if (!session || !account?.business || !pendingCallAction) return;
     const { id, action } = pendingCallAction;
-    setPendingCallAction(null);
-    void callsApi.respond(session.access_token, id, action === 'accept')
-      .catch(() => {})
-      .finally(() => navigationRef.navigate('Calls', { callId: id, autoJoin: action === 'accept' }));
-  }, [session, account?.business, pendingCallAction, navigationEpoch]);
+    let active = true;
+    void (async () => {
+      try {
+        try { await callsApi.respond(session.access_token, id, action === 'accept'); }
+        catch (cause) {
+          const latest = await callsApi.get(session.access_token, id);
+          if (latest.call.status !== (action === 'accept' ? 'active' : 'declined')) throw cause;
+        }
+        if (active) setReadyCall({ id, autoJoin: action === 'accept' });
+      } catch (cause) {
+        if (active) setCallTransitionError(cause instanceof Error ? cause.message : 'Could not answer this call');
+      } finally { if (active) setPendingCallAction(null); }
+    })();
+    return () => { active = false; };
+  }, [session, account?.business, pendingCallAction]);
   useEffect(() => {
     if (loading || recoveryMode || error || !session || !account?.business || !pendingOrderId || !navigationRef.isReady()) return;
     navigationRef.navigate('Orders', { orderId: pendingOrderId, notice: 'Opened from order QR code.' });
@@ -129,12 +145,23 @@ function AppNavigator() {
     }
   }, [session, account?.business, loading, recoveryMode, error, pendingOrderId, navigationEpoch]);
   if (session && recoveryMode) return <NavigationContainer><StatusBar style="dark" /><Stack.Navigator><Stack.Screen name="PasswordReset" component={PasswordResetScreen} options={{ headerShown: false }} /></Stack.Navigator></NavigationContainer>;
-  if (loading) return <View style={styles.center}><ActivityIndicator color={colors.primary} size="large" /><Text style={styles.status}>Loading your workspace…</Text></View>;
+  const showCallTransition = Boolean(pendingCallAction && session && account?.business);
+  if (!initialUrlChecked || loading || showCallTransition) return showCallTransition && pendingCallAction ?
+    <View style={styles.callTransition}>
+      <Text style={styles.callEyebrow}>BOLOVYAPAR CALL</Text>
+      <Text style={styles.callName}>{pendingCallAction.caller}</Text>
+      <ActivityIndicator color="#FFFFFF" size="large" />
+      <Text style={styles.callStatus}>{pendingCallAction.action === 'accept' ? 'Connecting your call…' : 'Declining call…'}</Text>
+    </View> : <View style={styles.center}><ActivityIndicator color={colors.primary} size="large" /><Text style={styles.status}>Loading your workspace…</Text></View>;
+  if (callTransitionError) return <View style={styles.center}>
+    <Text accessibilityRole="alert" style={styles.error}>{callTransitionError}</Text>
+    <AppButton title="Open calls" onPress={() => { setCallTransitionError(null); setReadyCall(null); }} />
+  </View>;
   if (session && error) return <View style={styles.center}><Text accessibilityRole="alert" style={styles.error}>{error}</Text><View style={styles.actions}><AppButton title="Retry" onPress={refreshAccount} /><AppButton title="Sign out" variant="secondary" onPress={() => void signOut()} /></View></View>;
 
   return <NavigationContainer ref={navigationRef} onReady={() => setNavigationEpoch((epoch) => epoch + 1)}>
     <StatusBar style="dark" />
-    <Stack.Navigator screenOptions={{
+    <Stack.Navigator initialRouteName={readyCall ? 'Calls' : undefined} screenOptions={{
       headerStyle: { backgroundColor: colors.background }, headerTintColor: colors.ink,
       headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: colors.background }
     }}>
@@ -148,13 +175,13 @@ function AppNavigator() {
               <Stack.Screen name="Contacts" component={ContactsScreen} options={{ title: 'Retailers' }} />
               <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: 'Orders and billing' }} />
               <Stack.Screen name="VoiceOrder" component={VoiceOrderScreen} options={{ title: 'Voice to order' }} />
-              <Stack.Screen name="Calls" component={CallsScreen} options={{ title: 'Retailer calls' }} />
+              <Stack.Screen name="Calls" component={CallsScreen} initialParams={readyCall ? { callId: readyCall.id, autoJoin: readyCall.autoJoin } : undefined} options={{ title: 'Retailer calls' }} />
             </> : <>
               <Stack.Screen name="RetailerDashboard" component={RetailerDashboardScreen} options={{ headerShown: false }} />
               <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Profile settings' }} />
               <Stack.Screen name="Connection" component={ConnectionScreen} options={{ title: 'Connection check' }} />
               <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: 'Bills and orders' }} />
-              <Stack.Screen name="Calls" component={CallsScreen} options={{ title: 'Supplier calls' }} />
+              <Stack.Screen name="Calls" component={CallsScreen} initialParams={readyCall ? { callId: readyCall.id, autoJoin: readyCall.autoJoin } : undefined} options={{ title: 'Supplier calls' }} />
             </>}
     </Stack.Navigator>
   </NavigationContainer>;
@@ -164,5 +191,10 @@ const styles = StyleSheet.create({
   center: { flex: 1, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center', gap: spacing.lg, padding: spacing.xl },
   status: { color: colors.muted },
   error: { color: colors.error, textAlign: 'center' },
-  actions: { width: '100%', maxWidth: 280, gap: spacing.md }
+  actions: { width: '100%', maxWidth: 280, gap: spacing.md },
+  callTransition: { flex: 1, backgroundColor: '#171021', alignItems: 'center', justifyContent: 'center', gap: spacing.xl,
+    padding: spacing.xl },
+  callEyebrow: { color: '#D2C9DB', fontSize: 15, fontWeight: '700', letterSpacing: 2 },
+  callName: { color: '#FFFFFF', fontSize: 32, fontWeight: '800', textAlign: 'center' },
+  callStatus: { color: '#FFFFFF', fontSize: 18 }
 });

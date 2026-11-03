@@ -19,6 +19,7 @@ const schema = z.object({
   LIVEKIT_URL: z.string().url().optional(),
   LIVEKIT_API_KEY: z.string().min(1).optional(),
   LIVEKIT_API_SECRET: z.string().min(1).optional(),
+  CAPTIONS_AGENT_NAME: z.string().min(1).optional(),
   CALL_RECORDING_S3_ENDPOINT: z.string().url().optional(),
   CALL_RECORDING_S3_REGION: z.string().min(1).optional(),
   CALL_RECORDING_S3_BUCKET: z.string().min(1).optional(),

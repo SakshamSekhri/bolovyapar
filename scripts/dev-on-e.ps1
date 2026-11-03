@@ -1,5 +1,5 @@
 param(
-  [ValidateSet('api', 'mobile', 'web', 'android', 'android-build')]
+  [ValidateSet('api', 'mobile', 'web', 'android', 'android-build', 'android-standalone')]
   [string]$Target = 'web',
   [int]$Port = 8082,
   [ValidateSet('x86_64', 'arm64-v8a')]
@@ -31,13 +31,13 @@ New-Item -ItemType Directory -Force -Path $env:TEMP, $env:npm_config_cache, $env
 
 Push-Location $workspace
 try {
-  if ($Target -in @('android', 'android-build')) {
+  if ($Target -in @('android', 'android-build', 'android-standalone')) {
     $adb = Join-Path $androidSdk 'platform-tools\adb.exe'
     $emulator = Join-Path $androidSdk 'emulator\emulator.exe'
     if (-not (Test-Path -LiteralPath $adb) -or -not (Test-Path -LiteralPath $emulator)) {
       throw 'The Android SDK and emulator must be installed under .android-sdk on E:.'
     }
-    if ($Target -eq 'android-build') {
+    if ($Target -in @('android-build', 'android-standalone')) {
       # Compile before starting the emulator so the native compiler has memory.
       # Gradle rejects the legacy SDK_HOME variable used by ADB.
       Remove-Item Env:ANDROID_SDK_HOME -ErrorAction SilentlyContinue
@@ -48,6 +48,10 @@ try {
       $env:JAVA_HOME = $jdk17.FullName
       $env:PATH = "$(Join-Path $env:JAVA_HOME 'bin');$env:PATH"
       $env:GRADLE_USER_HOME = Join-Path $workspace '.gradle-cache'
+      if ($Target -eq 'android-standalone') {
+        $env:EXPO_PUBLIC_API_URL = 'https://bolovyapar-preview.vercel.app'
+        $env:NODE_ENV = 'production'
+      }
       $env:CMAKE_BUILD_PARALLEL_LEVEL = '1'
       New-Item -ItemType Directory -Force $env:GRADLE_USER_HOME | Out-Null
       $mobileDir = Join-Path $workspace 'mobile'
@@ -61,7 +65,8 @@ try {
       }
       Push-Location $nativeDir
       try {
-        $gradleArgs = @('app:assembleDebug', '-x', 'lint', '-x', 'test', '--configure-on-demand',
+        $gradleTask = if ($Target -eq 'android-standalone') { 'app:assembleRelease' } else { 'app:assembleDebug' }
+        $gradleArgs = @($gradleTask, '-x', 'lint', '-x', 'test', '--configure-on-demand',
           '--build-cache', "-PreactNativeDevServerPort=$Port", "-PreactNativeArchitectures=$AndroidArchitecture",
           '--max-workers=1', '--no-parallel', '--no-daemon')
         & (Join-Path $nativeDir 'gradlew.bat') @gradleArgs
@@ -84,6 +89,9 @@ try {
       if ($_ -match '^(\S+)\s+device$') { $Matches[1] }
     })
     if (-not $available.Count) {
+      if ($Target -eq 'android-standalone') {
+        throw 'No authorized Android phone is connected. The APK is built on E: and can be installed after reconnecting it.'
+      }
       $emulatorProcess = Start-Process -FilePath $emulator -ArgumentList @(
         '-avd', 'BoloVyapar_API35', '-no-window', '-no-audio',
         '-gpu', 'swiftshader', '-feature', '-Vulkan', '-no-snapshot', '-no-metrics'
@@ -106,8 +114,12 @@ try {
     if (-not $selectedDevice) { $selectedDevice = $available[0] }
     if (-not $selectedDevice) { throw 'No authorized Android device is connected.' }
     $env:ANDROID_SERIAL = $selectedDevice
-    if ($Target -eq 'android-build') {
-      $apk = Join-Path $workspace 'mobile\android\app\build\outputs\apk\debug\app-debug.apk'
+    if ($Target -in @('android-build', 'android-standalone')) {
+      $apk = if ($Target -eq 'android-standalone') {
+        Join-Path $workspace 'mobile\android\app\build\outputs\apk\release\app-release.apk'
+      } else {
+        Join-Path $workspace 'mobile\android\app\build\outputs\apk\debug\app-debug.apk'
+      }
       if (-not (Test-Path -LiteralPath $apk)) { throw 'Android build completed without an APK.' }
       & $adb -s $selectedDevice install -r $apk
       exit $LASTEXITCODE

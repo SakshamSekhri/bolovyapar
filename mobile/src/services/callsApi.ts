@@ -5,6 +5,8 @@ export type Call = {
   id: string; status: 'ringing' | 'active' | 'declined' | 'missed' | 'ended' | 'failed';
   supplier_name: string; retailer_name: string; created_at: string; answered_at: string | null; ended_at: string | null;
   supplier_consent_at: string | null; retailer_consent_at: string | null;
+  supplier_captions_consent_at: string | null; retailer_captions_consent_at: string | null;
+  captions_status: 'none' | 'starting' | 'active' | 'stopped' | 'failed';
   recording_status: 'none' | 'starting' | 'recording' | 'stopping' | 'processing' | 'ready' | 'failed';
   recording_error: string | null; transcript: string | null; extracted_order: unknown;
 };
@@ -21,7 +23,7 @@ async function request<T>(token: string, path: string, method = 'GET', body?: ob
 }
 
 export const callsApi = {
-  status: (token: string) => request<{ configured: boolean; recording_configured: boolean; push_configured: boolean }>(token, '/status'),
+  status: (token: string) => request<{ configured: boolean; recording_configured: boolean; push_configured: boolean; captions_configured: boolean }>(token, '/status'),
   retailers: (token: string) => request<{ retailers: { id: string; name: string }[] }>(token, '/retailers'),
   list: (token: string) => request<{ calls: Call[] }>(token, ''),
   get: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}`),
@@ -29,6 +31,7 @@ export const callsApi = {
   respond: (token: string, id: string, accept: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/respond`, 'POST', { accept }),
   joinToken: (token: string, id: string) => request<{ token: string; url: string }>(token, `/${encodeURIComponent(id)}/token`),
   consent: (token: string, id: string, consent: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/consent`, 'POST', { consent }),
+  captionsConsent: (token: string, id: string, consent: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/captions-consent`, 'POST', { consent }),
   end: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/end`, 'POST'),
   process: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/process`, 'POST'),
   pushToken: (token: string, deviceToken: string) =>

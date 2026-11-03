@@ -1,4 +1,4 @@
-import { AccessToken, EgressClient, EncodedFileOutput, EncodedFileType, RoomServiceClient, S3Upload } from 'livekit-server-sdk';
+import { AccessToken, AgentDispatchClient, EgressClient, EncodedFileOutput, EncodedFileType, RoomServiceClient, S3Upload } from 'livekit-server-sdk';
 import { env } from '../config/env.js';
 
 export function livekitConfigured() {
@@ -17,10 +17,25 @@ function host() {
 
 function rooms() { return new RoomServiceClient(host(), env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET); }
 function egress() { return new EgressClient(host(), env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET); }
+function agents() { return new AgentDispatchClient(host(), env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET); }
+export function captionsConfigured() { return livekitConfigured() && Boolean(env.CAPTIONS_AGENT_NAME); }
+export async function startCallCaptions(roomId: string) {
+  if (!env.CAPTIONS_AGENT_NAME) throw new Error('Live captions are not configured');
+  return agents().createDispatch(roomId, env.CAPTIONS_AGENT_NAME);
+}
+export async function stopCallCaptions(roomId: string, dispatchId: string) {
+  await agents().deleteDispatch(dispatchId, roomId);
+  // Deleting a dispatch prevents new assignments but does not disconnect its running agent.
+  // LiveKit reports agent participants with kind 4; leave both human participants connected.
+  const service = rooms();
+  const participants = await service.listParticipants(roomId);
+  await Promise.all(participants.filter((participant) => participant.kind === 4)
+    .map((participant) => service.removeParticipant(roomId, participant.identity)));
+}
 
 export async function createCallRoom(callId: string) {
   const room = await rooms().createRoom({ name: `bolovyapar-${callId}`, emptyTimeout: 120,
-    departureTimeout: 30, maxParticipants: 2 });
+    departureTimeout: 30, maxParticipants: 3 });
   return { id: room.name };
 }
 

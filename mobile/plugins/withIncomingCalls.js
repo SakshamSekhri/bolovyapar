@@ -43,6 +43,14 @@ module.exports = function withIncomingCalls(config) {
     for (const file of ['IncomingCallMessagingService.kt', 'IncomingCallActivity.kt']) {
       fs.copyFileSync(path.join(entry.modRequest.projectRoot, 'native-android', file), path.join(destination, file));
     }
+    const mainActivity = path.join(destination, 'MainActivity.kt');
+    let source = fs.readFileSync(mainActivity, 'utf8');
+    if (!source.includes('override fun onNewIntent(intent: Intent)')) {
+      source = source.replace('import android.os.Bundle', 'import android.os.Bundle\nimport android.content.Intent');
+      source = source.replace('class MainActivity : ReactActivity() {',
+        'class MainActivity : ReactActivity() {\n  override fun onNewIntent(intent: Intent) {\n    super.onNewIntent(intent)\n    setIntent(intent)\n  }\n');
+      fs.writeFileSync(mainActivity, source);
+    }
     return entry;
   }]);
 };

@@ -1,9 +1,10 @@
 import { Room, RoomEvent, Track } from 'livekit-client';
-import type { CallAudio } from './callAudio';
+import type { CallAudio, CallCaption } from './callAudio';
 
 let active: Room | null = null;
 
-export async function joinAudioCall(url: string, token: string, onState: (state: string) => void): Promise<CallAudio> {
+export async function joinAudioCall(url: string, token: string, onState: (state: string) => void,
+  onSpeaker: (name: string | null) => void, onCaption: (caption: CallCaption) => void): Promise<CallAudio> {
   if (active) throw new Error('Already connected to an audio call');
   const room = new Room();
   const elements = new Set<HTMLMediaElement>();
@@ -12,6 +13,13 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
   room.on(RoomEvent.Reconnecting, () => onState('Reconnecting…'));
   room.on(RoomEvent.Reconnected, () => onState('Connected'));
   room.on(RoomEvent.Disconnected, () => onState('Disconnected'));
+  room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => onSpeaker(speakers[0]?.name ?? null));
+  room.registerTextStreamHandler('bolovyapar.captions', (reader) => {
+    void reader.readAll().then((text) => {
+      if (text.trim()) onCaption({ speaker: reader.info.attributes?.speaker_name ?? 'Speaker',
+        text: text.trim(), final: true, id: reader.info.id });
+    }).catch(() => {});
+  });
   room.on(RoomEvent.TrackSubscribed, (track) => {
     if (track.kind !== Track.Kind.Audio) return;
     const element = track.attach() as HTMLMediaElement;
@@ -37,6 +45,10 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
       try { await room.disconnect(); }
       finally { for (const element of elements) element.remove(); if (active === room) active = null; }
     },
-    async mute(muted) { await room.localParticipant.setMicrophoneEnabled(!muted); }
+    async mute(muted) { await room.localParticipant.setMicrophoneEnabled(!muted); },
+    supportsSpeaker: false,
+    supportsBluetooth: false,
+    async setSpeaker() { throw new Error('Use your device audio controls to change the output'); },
+    async setBluetooth() { throw new Error('Use your device audio controls to change the output'); }
   };
 }

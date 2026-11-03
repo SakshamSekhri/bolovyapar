@@ -5,7 +5,7 @@ import type { PoolClient } from 'pg';
 import { pool } from '../database/pool.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
-import { createCallRoom, livekitConfigured, participantToken, recordingConfigured, startCallRecording, stopCallRecording } from '../services/livekit.js';
+import { captionsConfigured, createCallRoom, livekitConfigured, participantToken, recordingConfigured, startCallCaptions, stopCallCaptions, startCallRecording, stopCallRecording } from '../services/livekit.js';
 import { notifyCall, pushConfigured } from '../services/callPush.js';
 import { processCallDraftNow } from '../services/callDraftWorker.js';
 
@@ -38,7 +38,8 @@ async function callForUser(client: PoolClient, id: string, ownerId: string, lock
   if (!result.rows[0]) throw new CallError(404, 'Call not found');
   return result.rows[0] as Record<string, unknown> & { id: string; status: string; room_id: string;
     supplier_user_id: string; retailer_user_id: string; supplier_consent_at: string | null;
-    retailer_consent_at: string | null; recording_status: string };
+    retailer_consent_at: string | null; recording_status: string; captions_status: string;
+    captions_dispatch_id: string | null };
 }
 function view(call: Record<string, unknown>, ownerId?: string) {
   const safe = { ...call };
@@ -46,13 +47,14 @@ function view(call: Record<string, unknown>, ownerId?: string) {
   delete safe.supplier_user_id;
   delete safe.retailer_user_id;
   delete safe.room_id;
+  delete safe.captions_dispatch_id;
   if (ownerId && supplier !== ownerId) return { ...safe, transcript: null, extracted_order: null };
   return safe;
 }
 
 callsRouter.get('/status', handle(async (_request, response) => {
   response.json({ configured: livekitConfigured(), recording_configured: recordingConfigured(),
-    push_configured: pushConfigured() });
+    push_configured: pushConfigured(), captions_configured: captionsConfigured() });
 }));
 
 callsRouter.put('/push-token', handle(async (request, response) => {
@@ -89,6 +91,7 @@ callsRouter.get('/', handle(async (_request, response) => {
     where status='ringing' and created_at<now()-interval '90 seconds'`);
   const result = await db().query(`select c.id,c.status,c.created_at,c.answered_at,c.ended_at,
     c.supplier_consent_at,c.retailer_consent_at,c.recording_status,c.recording_error,
+    c.supplier_captions_consent_at,c.retailer_captions_consent_at,c.captions_status,
     c.transcript,c.extracted_order,s.name supplier_name,r.name retailer_name,
     s.owner_id supplier_user_id,r.owner_id retailer_user_id
     from public.voice_calls c join public.businesses s on s.id=c.supplier_business_id
@@ -177,6 +180,44 @@ callsRouter.get('/:id/token', handle(async (request, response) => {
   } finally { client.release(); }
 }));
 
+callsRouter.post('/:id/captions-consent', handle(async (request, response) => {
+  const id = uuid.safeParse(request.params.id);
+  const body = consentSchema.safeParse(request.body);
+  if (!id.success || !body.success) throw new CallError(400, 'Invalid live-caption consent');
+  if (body.data.consent && !captionsConfigured()) throw new CallError(503, 'Live captions are not available yet');
+  const client = await db().connect();
+  try {
+    await client.query('begin');
+    const call = await callForUser(client, id.data, userId(response), true);
+    if (call.status !== 'active') throw new CallError(409, 'Call is not active');
+    if (body.data.consent && call.captions_status === 'stopped')
+      throw new CallError(409, 'Captions were stopped and cannot restart in this call');
+    const column = call.supplier_user_id === userId(response)
+      ? 'supplier_captions_consent_at' : 'retailer_captions_consent_at';
+    const changed = (await client.query(`update public.voice_calls set ${column}=$2 where id=$1 returning *`,
+      [id.data, body.data.consent ? new Date() : null])).rows[0];
+    if (changed.supplier_captions_consent_at && changed.retailer_captions_consent_at &&
+      ['none', 'failed'].includes(changed.captions_status)) {
+      await client.query("update public.voice_calls set captions_status='starting' where id=$1", [id.data]);
+      try {
+        const dispatch = await startCallCaptions(call.room_id);
+        await client.query("update public.voice_calls set captions_status='active',captions_dispatch_id=$2 where id=$1",
+          [id.data, dispatch.id]);
+      } catch (error) {
+        logger.warn({ err: error, callId: id.data }, 'Live captions could not start');
+        await client.query("update public.voice_calls set captions_status='failed' where id=$1", [id.data]);
+      }
+    } else if (!body.data.consent && call.captions_dispatch_id &&
+      ['active', 'starting'].includes(call.captions_status)) {
+      await stopCallCaptions(call.room_id, call.captions_dispatch_id);
+      await client.query("update public.voice_calls set captions_status='stopped',captions_dispatch_id=null where id=$1", [id.data]);
+    }
+    await client.query('commit');
+    response.json({ call: view(await callForUser(client, id.data, userId(response)), userId(response)) });
+  } catch (error) { await client.query('rollback'); throw error; }
+  finally { client.release(); }
+}));
+
 callsRouter.post('/:id/consent', handle(async (request, response) => {
   const id = uuid.safeParse(request.params.id);
   const body = consentSchema.safeParse(request.body);
@@ -225,9 +266,14 @@ callsRouter.post('/:id/end', handle(async (request, response) => {
     const call = await callForUser(client, id.data, userId(response), true);
     if (!['ringing','active'].includes(call.status)) throw new CallError(409, 'Call already ended');
     const changed = await client.query(`update public.voice_calls set status=$2,ended_at=now(),
-      recording_status=case when recording_status='recording' then 'stopping' else recording_status end
+      recording_status=case when recording_status='recording' then 'stopping' else recording_status end,
+      captions_status=case when captions_status='active' then 'stopped' else captions_status end
       where id=$1 returning *`, [id.data, call.status === 'ringing' ? 'missed' : 'ended']);
     await client.query('commit');
+    if (call.captions_dispatch_id) {
+      try { await stopCallCaptions(call.room_id, call.captions_dispatch_id); }
+      catch (error) { logger.warn({ err: error, callId: id.data }, 'Caption worker stop failed'); }
+    }
     if (call.recording_status === 'recording') {
       try { await stopCallRecording(call.room_id); }
       catch (error) { logger.warn({ err: error, callId: id.data }, 'Recording stop will be retried'); }

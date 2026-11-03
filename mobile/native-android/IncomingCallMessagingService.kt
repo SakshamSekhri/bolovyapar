@@ -29,7 +29,7 @@ class IncomingCallMessagingService : ExpoFirebaseMessagingService() {
 }
 
 object IncomingCallNotification {
-  private const val CHANNEL = "bolovyapar-calls-v4"
+  private const val CHANNEL = "bolovyapar-incoming-v1"
   const val EXTRA_CALL_ID = "bolovyapar_call_id"
   const val EXTRA_CALLER = "bolovyapar_caller"
   const val EXTRA_ACTION = "bolovyapar_action"
@@ -54,9 +54,10 @@ object IncomingCallNotification {
     manager.createNotificationChannel(channel)
   }
 
-  private fun actionIntent(context: Context, callId: String, action: String): PendingIntent {
+  private fun actionIntent(context: Context, callId: String, caller: String, action: String): PendingIntent {
     val intent = Intent(context, IncomingCallActivity::class.java).apply {
       putExtra(EXTRA_CALL_ID, callId)
+      putExtra(EXTRA_CALLER, caller)
       putExtra(EXTRA_ACTION, action)
       flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
     }
@@ -82,7 +83,7 @@ object IncomingCallNotification {
       .setCategory(NotificationCompat.CATEGORY_CALL)
       .setPriority(NotificationCompat.PRIORITY_MAX)
       .setStyle(NotificationCompat.CallStyle.forIncomingCall(person,
-        actionIntent(context, callId, "decline"), actionIntent(context, callId, "accept")))
+        actionIntent(context, callId, caller, "decline"), actionIntent(context, callId, caller, "accept")))
       .setContentIntent(fullScreen)
       .setFullScreenIntent(fullScreen, true)
       .setTimeoutAfter(90_000)
