@@ -7,9 +7,9 @@ Notifications.setNotificationHandler({ handleNotification: async () => ({
 }) });
 
 export async function registerCallNotifications(token: string, onCall: (id: string) => void) {
-  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('bolovyapar-calls', {
+  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('bolovyapar-calls-v2', {
     name: 'BoloVyapar calls', importance: Notifications.AndroidImportance.MAX,
-    sound: 'default', vibrationPattern: [0, 250, 200, 250]
+    enableVibrate: true, vibrationPattern: [0, 250, 200, 250]
   });
   const permission = await Notifications.getPermissionsAsync();
   const status = permission.granted ? permission : await Notifications.requestPermissionsAsync();

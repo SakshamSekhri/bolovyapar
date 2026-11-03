@@ -54,12 +54,23 @@ export async function signInWithGoogle(linkExisting = false) {
     if (linkExisting && result.data?.url && typeof window !== 'undefined') window.location.assign(result.data.url);
     return;
   }
-  const result = linkExisting
-    ? await client.auth.linkIdentity({ provider: 'google', options: { redirectTo: authRedirectUri, skipBrowserRedirect: true } })
-    : await client.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: authRedirectUri, skipBrowserRedirect: true } });
+  let result;
+  try {
+    result = linkExisting
+      ? await client.auth.linkIdentity({ provider: 'google', options: { redirectTo: authRedirectUri, skipBrowserRedirect: true } })
+      : await client.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: authRedirectUri, skipBrowserRedirect: true } });
+  } catch (cause) {
+    throw new Error(`Google sign-in could not create an authorization URL: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
   if (result.error) throw result.error;
   if (!result.data?.url) throw new Error('Google sign-in URL was not returned');
-  const browser = await WebBrowser.openAuthSessionAsync(result.data.url, authRedirectUri);
+  if (typeof WebBrowser.openAuthSessionAsync !== 'function') throw new Error('Google sign-in browser is unavailable in this Android build');
+  let browser;
+  try {
+    browser = await WebBrowser.openAuthSessionAsync(result.data.url, authRedirectUri);
+  } catch (cause) {
+    throw new Error(`Google sign-in browser failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+  }
   if (browser.type === 'success') await handleAuthUrl(browser.url);
 }
 
