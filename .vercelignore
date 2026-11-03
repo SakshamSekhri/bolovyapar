@@ -7,10 +7,13 @@
 !vercel.json
 !.node-version
 backend/.env
+backend/.npm-cache
 backend/firebase-service-account.json
 backend/dist
 backend/node_modules
 mobile/.env
+mobile/.expo
+mobile/.npm-cache
 mobile/google-services.json
 mobile/android
 mobile/ios
