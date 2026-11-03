@@ -72,7 +72,7 @@ export async function pruneOldCallData() {
   } catch (error) { logger.warn({ err: error }, 'Temporary call data cleanup failed'); }
   finally { pruning = false; }
 }
-async function tick() {
+async function tick(callId?: string) {
   if (running || !pool || !recordingConfigured() || !env.GROQ_API_KEY) return;
   running = true;
   try {
@@ -93,7 +93,8 @@ async function tick() {
       s.owner_id supplier_user_id,c.ended_at,c.updated_at,c.supplier_consent_at,c.retailer_consent_at
       from public.voice_calls c
       join public.businesses s on s.id=c.supplier_business_id
-      where c.recording_status='stopping' order by c.updated_at limit 5`);
+      where c.recording_status='stopping' ${callId ? 'and c.id=$1' : ''}
+      order by c.updated_at limit 5`, callId ? [callId] : []);
     for (const call of pending.rows) {
       let egressIds: string[] | undefined;
       try {
@@ -167,4 +168,8 @@ export function startCallDraftWorker() {
   void pruneOldCallData();
   void tick();
   return () => { clearInterval(timer); clearInterval(retentionTimer); };
+}
+
+export async function processCallDraftNow(callId: string) {
+  await tick(callId);
 }

@@ -6,7 +6,7 @@
   "outputDirectory": "mobile/dist",
   "functions": {
     "api/index.mjs": {
-      "maxDuration": 60,
+      "maxDuration": 300,
       "includeFiles": "backend/{assets/fonts,certs}/**"
     }
   },

@@ -6,7 +6,8 @@ import { pool } from '../database/pool.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { createCallRoom, livekitConfigured, participantToken, recordingConfigured, startCallRecording, stopCallRecording } from '../services/livekit.js';
-import { notifyCall } from '../services/callPush.js';
+import { notifyCall, pushConfigured } from '../services/callPush.js';
+import { processCallDraftNow } from '../services/callDraftWorker.js';
 
 export const callsRouter = Router();
 const uuid = z.uuid();
@@ -51,7 +52,7 @@ function view(call: Record<string, unknown>, ownerId?: string) {
 
 callsRouter.get('/status', handle(async (_request, response) => {
   response.json({ configured: livekitConfigured(), recording_configured: recordingConfigured(),
-    push_configured: Boolean(process.env.FIREBASE_SERVICE_ACCOUNT_FILE) });
+    push_configured: pushConfigured() });
 }));
 
 callsRouter.put('/push-token', handle(async (request, response) => {
@@ -128,7 +129,7 @@ callsRouter.post('/', handle(async (request, response) => {
       (id,supplier_business_id,retailer_business_id,room_id) values($1,$2,$3,$4) returning *`,
       [callId, seller.id, retailerId.data, room.id]);
     await client.query('commit');
-    void notifyCall(retailerOwner, 'incoming', callId, `Call from ${seller.name}`);
+    await notifyCall(retailerOwner, 'incoming', callId, `Call from ${seller.name}`);
     response.status(201).json({ call: view(inserted.rows[0]) });
   } catch (error) { await client.query('rollback'); throw error; }
   finally { client.release(); }
@@ -156,7 +157,7 @@ callsRouter.post('/:id/respond', handle(async (request, response) => {
       answered_at=case when $2='active' then now() else null end,
       ended_at=case when $2='declined' then now() else null end where id=$1 returning *`, [id.data, status]);
     await client.query('commit');
-    if (!request.body.accept) void notifyCall(call.supplier_user_id, 'cancelled', id.data, 'Call declined');
+    if (!request.body.accept) await notifyCall(call.supplier_user_id, 'cancelled', id.data, 'Call declined');
     response.json({ call: view(changed.rows[0]) });
   } catch (error) { await client.query('rollback'); throw error; }
   finally { client.release(); }
@@ -231,9 +232,28 @@ callsRouter.post('/:id/end', handle(async (request, response) => {
       try { await stopCallRecording(call.room_id); }
       catch (error) { logger.warn({ err: error, callId: id.data }, 'Recording stop will be retried'); }
     }
-    void notifyCall(call.supplier_user_id === userId(response) ? call.retailer_user_id : call.supplier_user_id,
+    await notifyCall(call.supplier_user_id === userId(response) ? call.retailer_user_id : call.supplier_user_id,
       'cancelled', id.data, 'Call ended');
     response.json({ call: view(changed.rows[0]) });
   } catch (error) { await client.query('rollback'); throw error; }
   finally { client.release(); }
+}));
+
+callsRouter.post('/:id/process', handle(async (request, response) => {
+  const id = uuid.safeParse(request.params.id);
+  if (!id.success) throw new CallError(400, 'Invalid call ID');
+  const client = await db().connect();
+  try {
+    const call = await callForUser(client, id.data, userId(response));
+    if (call.supplier_user_id !== userId(response)) throw new CallError(403, 'Only the supplier can process a call draft');
+    if (call.status !== 'ended') throw new CallError(409, 'End the call before processing its draft');
+    if (!call.supplier_consent_at || !call.retailer_consent_at)
+      throw new CallError(409, 'Both participants must have consented to recording');
+    if (!['stopping', 'processing', 'ready'].includes(call.recording_status))
+      throw new CallError(409, 'No consented recording is ready to process');
+  } finally { client.release(); }
+  await processCallDraftNow(id.data);
+  const current = await db().connect();
+  try { response.json({ call: view(await callForUser(current, id.data, userId(response)), userId(response)) }); }
+  finally { current.release(); }
 }));

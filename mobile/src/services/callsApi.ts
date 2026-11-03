@@ -30,6 +30,7 @@ export const callsApi = {
   joinToken: (token: string, id: string) => request<{ token: string; url: string }>(token, `/${encodeURIComponent(id)}/token`),
   consent: (token: string, id: string, consent: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/consent`, 'POST', { consent }),
   end: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/end`, 'POST'),
+  process: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/process`, 'POST'),
   pushToken: (token: string, deviceToken: string) =>
     request<void>(token, '/push-token', 'PUT', { token: deviceToken, platform: 'android' }),
   removePushToken: (token: string, deviceToken: string) =>

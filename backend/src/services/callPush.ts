@@ -7,11 +7,19 @@ import { pool } from '../database/pool.js';
 
 const accountSchema = z.object({ project_id: z.string(), client_email: z.email(), private_key: z.string() });
 let cached: { token: string; until: number } | null = null;
+export function pushConfigured() {
+  return Boolean(env.FIREBASE_SERVICE_ACCOUNT_JSON || env.FIREBASE_SERVICE_ACCOUNT_FILE);
+}
+function serviceAccount() {
+  const json = env.FIREBASE_SERVICE_ACCOUNT_JSON ?? (env.FIREBASE_SERVICE_ACCOUNT_FILE
+    ? readFileSync(env.FIREBASE_SERVICE_ACCOUNT_FILE, 'utf8') : null);
+  if (!json) throw new Error('Firebase is not configured');
+  return accountSchema.parse(JSON.parse(json));
+}
 
 async function firebaseAccessToken() {
   if (cached && cached.until > Date.now() + 60000) return cached.token;
-  if (!env.FIREBASE_SERVICE_ACCOUNT_FILE) throw new Error('Firebase is not configured');
-  const account = accountSchema.parse(JSON.parse(readFileSync(env.FIREBASE_SERVICE_ACCOUNT_FILE, 'utf8')));
+  const account = serviceAccount();
   const now = Math.floor(Date.now() / 1000);
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
   const input = `${encode({ alg: 'RS256', typ: 'JWT' })}.${encode({ iss: account.client_email,
@@ -31,9 +39,9 @@ async function firebaseAccessToken() {
 }
 
 export async function notifyCall(userId: string, kind: 'incoming' | 'cancelled' | 'draft_ready', callId: string, title: string) {
-  if (!env.FIREBASE_SERVICE_ACCOUNT_FILE || !pool) return;
+  if (!pushConfigured() || !pool) return;
   try {
-    const account = accountSchema.parse(JSON.parse(readFileSync(env.FIREBASE_SERVICE_ACCOUNT_FILE, 'utf8')));
+    const account = serviceAccount();
     const devices = await pool.query<{ token: string }>('select token from public.call_push_tokens where user_id=$1', [userId]);
     if (!devices.rows.length) return;
     const accessToken = await firebaseAccessToken();

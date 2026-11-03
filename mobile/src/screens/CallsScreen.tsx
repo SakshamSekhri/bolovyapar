@@ -155,6 +155,14 @@ export function CallsScreen({ route, navigation }: Props) {
         if (audio.current) { const current = audio.current; audio.current = null; await current.leave(); setAudioState('Disconnected'); }
       })} /> : null}
       {selected.recording_status === 'processing' ? <Text style={styles.body}>Processing the call into an order draft…</Text> : null}
+      {selected.status === 'ended' && selected.recording_status === 'failed' ?
+        <Text style={styles.warning}>{selected.recording_error ?? 'Call draft processing failed'}. You can create a voice memo order instead.</Text> : null}
+      {supplier && selected.status === 'ended' && selected.recording_status === 'stopping' ?
+        <AppButton title="Process recorded call" disabled={busy} onPress={() => void action(async () => {
+          if (!session) return;
+          const result = await callsApi.process(session.access_token, selected.id);
+          if (result.call.recording_status === 'stopping') setNotice('Recording is still finishing. Tap Process recorded call again shortly.');
+        })} /> : null}
       {selected.recording_status === 'ready' && supplier ? <AppButton title="Review call order draft"
         onPress={() => navigation.navigate('VoiceOrder', { callId: selected.id })} /> : null}
       {selected.transcript && supplier ? <Text selectable style={styles.body}>Transcript: {selected.transcript}</Text> : null}

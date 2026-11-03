@@ -24,7 +24,8 @@ const schema = z.object({
   CALL_RECORDING_S3_BUCKET: z.string().min(1).optional(),
   CALL_RECORDING_S3_ACCESS_KEY: z.string().min(1).optional(),
   CALL_RECORDING_S3_SECRET_KEY: z.string().min(1).optional(),
-  FIREBASE_SERVICE_ACCOUNT_FILE: z.string().min(1).optional()
+  FIREBASE_SERVICE_ACCOUNT_FILE: z.string().min(1).optional(),
+  FIREBASE_SERVICE_ACCOUNT_JSON: z.string().min(1).optional()
 });
 
 export const env = schema.parse(process.env);
