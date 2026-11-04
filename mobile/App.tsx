@@ -18,7 +18,7 @@ import { ContactsScreen } from './src/screens/ContactsScreen';
 import { OrdersScreen } from './src/screens/OrdersScreen';
 import { VoiceOrderScreen } from './src/screens/VoiceOrderScreen';
 import { CallsScreen } from './src/screens/CallsScreen';
-import { callsApi } from './src/services/callsApi';
+import { callsApi, type Call } from './src/services/callsApi';
 import { registerCallNotifications } from './src/services/callNotifications';
 import { signOut } from './src/services/auth';
 import { orderIdFromLink } from './src/services/orderLinks';
@@ -36,7 +36,7 @@ export type RootStackParams = {
   Contacts: undefined;
   Orders: { orderId?: string; openSend?: boolean; notice?: string } | undefined;
   VoiceOrder: { callId?: string } | undefined;
-  Calls: { callId?: string; autoJoin?: boolean } | undefined;
+  Calls: { callId?: string; autoJoin?: boolean; initialCall?: Call; join?: { token: string; url: string } } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParams>();
@@ -54,8 +54,8 @@ export default function App() {
 function AppNavigator() {
   const { session, account, loading, error, recoveryMode, refreshAccount } = useAuth();
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
-  const [pendingCallAction, setPendingCallAction] = useState<{ id: string; action: 'accept' | 'decline'; caller: string } | null>(null);
-  const [readyCall, setReadyCall] = useState<{ id: string; autoJoin: boolean } | null>(null);
+  const [pendingCallAction, setPendingCallAction] = useState<{ id: string; action: 'accept' | 'decline'; caller: string; recording: boolean; captions: boolean } | null>(null);
+  const [readyCall, setReadyCall] = useState<{ id: string; autoJoin: boolean; call?: Call; join?: { token: string; url: string } } | null>(null);
   const [callTransitionError, setCallTransitionError] = useState<string | null>(null);
   const [initialUrlChecked, setInitialUrlChecked] = useState(Platform.OS === 'web');
   const [navigationEpoch, setNavigationEpoch] = useState(0);
@@ -96,7 +96,8 @@ function AppNavigator() {
         if (/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(callId) && (action === 'accept' || action === 'decline')) {
           setReadyCall(null);
           setCallTransitionError(null);
-          setPendingCallAction({ id: callId, action, caller: (parsed.searchParams.get('caller') ?? 'Your caller').slice(0, 80) });
+          setPendingCallAction({ id: callId, action, caller: (parsed.searchParams.get('caller') ?? 'Your caller').slice(0, 80),
+            recording: parsed.searchParams.get('recording') === 'true', captions: parsed.searchParams.get('captions') === 'true' });
           return;
         }
       } catch { /* Ignore links that are not app URLs. */ }
@@ -117,16 +118,26 @@ function AppNavigator() {
   }, []);
   useEffect(() => {
     if (!session || !account?.business || !pendingCallAction) return;
-    const { id, action } = pendingCallAction;
+    const { id, action, recording, captions } = pendingCallAction;
     let active = true;
     void (async () => {
       try {
-        try { await callsApi.respond(session.access_token, id, action === 'accept'); }
+        let call: Call;
+        let join: { token: string; url: string } | undefined;
+        try { ({ call, join } = await callsApi.respond(session.access_token, id, action === 'accept', action === 'accept'
+          ? { call_consent: true, recording_consent: recording, captions_consent: captions } : undefined)); }
         catch (cause) {
           const latest = await callsApi.get(session.access_token, id);
           if (latest.call.status !== (action === 'accept' ? 'active' : 'declined')) throw cause;
+          call = latest.call;
         }
-        if (active) setReadyCall({ id, autoJoin: action === 'accept' });
+        if (action === 'accept') {
+          void Promise.allSettled([
+            ...(recording ? [callsApi.consent(session.access_token, id, true)] : []),
+            ...(captions ? [callsApi.captionsConsent(session.access_token, id, true)] : [])
+          ]);
+        }
+        if (active) setReadyCall({ id, autoJoin: action === 'accept', call, join });
       } catch (cause) {
         if (active) setCallTransitionError(cause instanceof Error ? cause.message : 'Could not answer this call');
       } finally { if (active) setPendingCallAction(null); }
@@ -145,7 +156,7 @@ function AppNavigator() {
     }
   }, [session, account?.business, loading, recoveryMode, error, pendingOrderId, navigationEpoch]);
   if (session && recoveryMode) return <NavigationContainer><StatusBar style="dark" /><Stack.Navigator><Stack.Screen name="PasswordReset" component={PasswordResetScreen} options={{ headerShown: false }} /></Stack.Navigator></NavigationContainer>;
-  const showCallTransition = Boolean(pendingCallAction && session && account?.business);
+  const showCallTransition = Boolean(pendingCallAction && (loading || (session && account?.business)));
   if (!initialUrlChecked || loading || showCallTransition) return showCallTransition && pendingCallAction ?
     <View style={styles.callTransition}>
       <Text style={styles.callEyebrow}>BOLOVYAPAR CALL</Text>
@@ -175,13 +186,13 @@ function AppNavigator() {
               <Stack.Screen name="Contacts" component={ContactsScreen} options={{ title: 'Retailers' }} />
               <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: 'Orders and billing' }} />
               <Stack.Screen name="VoiceOrder" component={VoiceOrderScreen} options={{ title: 'Voice to order' }} />
-              <Stack.Screen name="Calls" component={CallsScreen} initialParams={readyCall ? { callId: readyCall.id, autoJoin: readyCall.autoJoin } : undefined} options={{ title: 'Retailer calls' }} />
+              <Stack.Screen name="Calls" component={CallsScreen} initialParams={readyCall ? { callId: readyCall.id, autoJoin: readyCall.autoJoin, initialCall: readyCall.call, join: readyCall.join } : undefined} options={{ title: 'Retailer calls' }} />
             </> : <>
               <Stack.Screen name="RetailerDashboard" component={RetailerDashboardScreen} options={{ headerShown: false }} />
               <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Profile settings' }} />
               <Stack.Screen name="Connection" component={ConnectionScreen} options={{ title: 'Connection check' }} />
               <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: 'Bills and orders' }} />
-              <Stack.Screen name="Calls" component={CallsScreen} initialParams={readyCall ? { callId: readyCall.id, autoJoin: readyCall.autoJoin } : undefined} options={{ title: 'Supplier calls' }} />
+              <Stack.Screen name="Calls" component={CallsScreen} initialParams={readyCall ? { callId: readyCall.id, autoJoin: readyCall.autoJoin, initialCall: readyCall.call, join: readyCall.join } : undefined} options={{ title: 'Supplier calls' }} />
             </>}
     </Stack.Navigator>
   </NavigationContainer>;

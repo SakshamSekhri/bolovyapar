@@ -13,6 +13,7 @@ export const callsRouter = Router();
 const uuid = z.uuid();
 const pushSchema = z.object({ token: z.string().min(20).max(4096), platform: z.literal('android') }).strict();
 const consentSchema = z.object({ consent: z.boolean() }).strict();
+const callChoices = z.object({ call_consent: z.literal(true), recording_consent: z.boolean().default(false), captions_consent: z.boolean().default(false) });
 class CallError extends Error { constructor(public status: number, message: string) { super(message); } }
 const userId = (response: Response) => response.locals.account.user.id as string;
 function db() { if (!pool) throw new CallError(503, 'Database is not configured'); return pool; }
@@ -90,6 +91,7 @@ callsRouter.get('/', handle(async (_request, response) => {
   await db().query(`update public.voice_calls set status='missed',ended_at=now()
     where status='ringing' and created_at<now()-interval '90 seconds'`);
   const result = await db().query(`select c.id,c.status,c.created_at,c.answered_at,c.ended_at,
+    c.supplier_call_consent_at,c.retailer_call_consent_at,
     c.supplier_consent_at,c.retailer_consent_at,c.recording_status,c.recording_error,
     c.supplier_captions_consent_at,c.retailer_captions_consent_at,c.captions_status,
     c.transcript,c.extracted_order,s.name supplier_name,r.name retailer_name,
@@ -104,19 +106,23 @@ callsRouter.get('/', handle(async (_request, response) => {
 callsRouter.post('/', handle(async (request, response) => {
   const retailerId = uuid.safeParse(request.body?.retailer_business_id);
   if (!retailerId.success) throw new CallError(400, 'Choose a connected retailer');
+  const choices = callChoices.safeParse(request.body);
+  if (!choices.success) throw new CallError(400, 'Agree to the audio call before placing it');
   if (!livekitConfigured()) throw new CallError(503, 'LiveKit calling is not configured yet');
   const ownerId = userId(response);
   const first = await db().connect();
   let seller: Awaited<ReturnType<typeof ownBusiness>>;
   let retailerOwner: string;
+  let retailerName: string;
   try {
     seller = await ownBusiness(first, ownerId);
     if (seller.kind !== 'supplier') throw new CallError(403, 'Supplier account required');
-    const link = await first.query<{ owner_id: string }>(`select r.owner_id from public.retailer_links l
+    const link = await first.query<{ owner_id: string; name: string }>(`select r.owner_id,r.name from public.retailer_links l
       join public.businesses r on r.id=l.retailer_business_id and r.kind='retailer'
       where l.supplier_business_id=$1 and l.retailer_business_id=$2 and l.status='active'`, [seller.id, retailerId.data]);
     if (!link.rows[0]) throw new CallError(403, 'Retailer is not connected');
     retailerOwner = link.rows[0].owner_id;
+    retailerName = link.rows[0].name;
   } finally { first.release(); }
   const callId = randomUUID();
   const room = await createCallRoom(callId);
@@ -129,11 +135,14 @@ callsRouter.post('/', handle(async (request, response) => {
       (supplier_business_id=any($1::uuid[]) or retailer_business_id=any($1::uuid[])) limit 1`, [[seller.id, retailerId.data]]);
     if (busy.rows.length) throw new CallError(409, 'Supplier or retailer is already in a call');
     const inserted = await client.query(`insert into public.voice_calls
-      (id,supplier_business_id,retailer_business_id,room_id) values($1,$2,$3,$4) returning *`,
-      [callId, seller.id, retailerId.data, room.id]);
+      (id,supplier_business_id,retailer_business_id,room_id,supplier_call_consent_at,
+       supplier_consent_at,supplier_captions_consent_at)
+      values($1,$2,$3,$4,now(),case when $5 then now() end,case when $6 then now() end) returning *`,
+      [callId, seller.id, retailerId.data, room.id, choices.data.recording_consent, choices.data.captions_consent]);
     await client.query('commit');
     await notifyCall(retailerOwner, 'incoming', callId, `Call from ${seller.name}`);
-    response.status(201).json({ call: view(inserted.rows[0]) });
+    response.status(201).json({ call: view({ ...inserted.rows[0], supplier_name: seller.name,
+      retailer_name: retailerName }) });
   } catch (error) { await client.query('rollback'); throw error; }
   finally { client.release(); }
 }));
@@ -149,6 +158,8 @@ callsRouter.get('/:id', handle(async (request, response) => {
 callsRouter.post('/:id/respond', handle(async (request, response) => {
   const id = uuid.safeParse(request.params.id);
   if (!id.success || typeof request.body?.accept !== 'boolean') throw new CallError(400, 'Invalid call response');
+  const choices = request.body.accept ? callChoices.safeParse(request.body) : null;
+  if (request.body.accept && !choices?.success) throw new CallError(400, 'Agree to the audio call before answering');
   const client = await db().connect();
   try {
     await client.query('begin');
@@ -158,10 +169,19 @@ callsRouter.post('/:id/respond', handle(async (request, response) => {
     const status = request.body.accept ? 'active' : 'declined';
     const changed = await client.query(`update public.voice_calls set status=$2,
       answered_at=case when $2='active' then now() else null end,
-      ended_at=case when $2='declined' then now() else null end where id=$1 returning *`, [id.data, status]);
+      ended_at=case when $2='declined' then now() else null end,
+      retailer_call_consent_at=case when $2='active' then now() else null end,
+      retailer_consent_at=case when $3 then now() else null end,
+      retailer_captions_consent_at=case when $4 then now() else null end
+      where id=$1 returning *`, [id.data, status,
+        choices?.success ? choices.data.recording_consent : false,
+        choices?.success ? choices.data.captions_consent : false]);
     await client.query('commit');
     if (!request.body.accept) await notifyCall(call.supplier_user_id, 'cancelled', id.data, 'Call declined');
-    response.json({ call: view(changed.rows[0]) });
+    response.json({ call: view({ ...changed.rows[0], supplier_name: call.supplier_name,
+      retailer_name: call.retailer_name }),
+      ...(request.body.accept ? { join: { token: await participantToken(call.room_id, userId(response),
+        'retailer', String(call.retailer_name)), url: env.LIVEKIT_URL } } : {}) });
   } catch (error) { await client.query('rollback'); throw error; }
   finally { client.release(); }
 }));
