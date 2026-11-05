@@ -20,6 +20,7 @@ export class GroqWhisperSpeechProvider implements SpeechProvider {
     form.append('model', 'whisper-large-v3-turbo');
     form.append('response_format', 'verbose_json');
     form.append('timestamp_granularities[]', 'word');
+    form.append('timestamp_granularities[]', 'segment');
     if (sample.source === 'call') form.append('language', 'hi');
     const prompt = whisperPrompt(keyterms);
     if (prompt) form.append('prompt', prompt);
