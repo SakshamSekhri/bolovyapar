@@ -13,6 +13,40 @@ test('review clip follows exact spoken item evidence and avoids a different item
   assert.equal(evidenceClip('किलो चीनी 120 रुपये', words), null);
 });
 
+test('bare Hindi wholesale prices become reviewable unit rates but explicit totals do not', () => {
+  const transcript = 'दस किलो मैदा तीन सौ रुपये, दो किलो चाय पत्ती गुडरिक की साढ़े चार सौ रुपये, दस पैकेट धूप के दस रुपये पैकेट के।';
+  const observed: Extraction = { retailer_name: null, retailer_evidence: null, instructions: null, items: [
+    { product_name: 'मैदा', quantity: 10, unit_name: 'kilo', rate: null, rate_unit: null,
+      price_basis: 'line_total', spoken_total: 300, discount_percent: null, instructions: null,
+      evidence: 'दस किलो मैदा तीन सौ रुपये', confidence: 0.9, ambiguous: false },
+    { product_name: 'चाय पत्ती', quantity: 2, unit_name: 'kilo', rate: null, rate_unit: null,
+      price_basis: 'line_total', spoken_total: 450, discount_percent: null, instructions: null,
+      evidence: 'दो किलो चाय पत्ती गुडरिक की साढ़े चार सौ रुपये', confidence: 0.9, ambiguous: false },
+    { product_name: 'धूप', quantity: 10, unit_name: 'packet', rate: 10, rate_unit: 'packet',
+      price_basis: 'per_unit', spoken_total: null, discount_percent: null, instructions: null,
+      evidence: 'दस पैकेट धूप के दस रुपये पैकेट के', confidence: 0.9, ambiguous: false }
+  ] };
+  const adjusted = normalizeMarketExtraction(observed, transcript);
+  const matched = matchExtraction(adjusted, transcript, [], []);
+  assert.deepEqual(matched.lines.map((line) => line.rate_paise), [30000, 45000, 1000]);
+  assert.match(matched.lines[0]?.issues.join(' ') ?? '', /per-unit rate/);
+  assert.ok(adjusted.items[0]?.ambiguous);
+  assert.equal(adjusted.items[1]?.rate_unit, 'kilo');
+  const branded = normalizeMarketExtraction({ ...observed, items: [{ ...observed.items[1]!,
+    product_name: 'चाय पत्ती गुडरिक की' }] }, transcript);
+  assert.equal(branded.items[0]?.product_name, 'चाय पत्ती गुडरिक');
+  const packet = matchExtraction({ ...observed, items: [{ ...observed.items[2]!,
+    unit_name: 'पैकेट', rate_unit: 'पैकेट' }] }, transcript,
+  [{ id: 'dhup', name: 'धूप', aliases: [], units: [{ id: 'packet', unit_name: 'packet',
+    standard_price_paise: 1000, stock_factor_milli: 1000, active: true }] }], []);
+  assert.equal(packet.lines[0]?.product_unit_id, 'packet');
+  assert.equal(packet.lines[0]?.rate_paise, 1000);
+  const total = normalizeMarketExtraction({ ...observed, items: [{ ...observed.items[0]!,
+    evidence: 'दस किलो मैदा कुल तीन सौ रुपये' }] }, 'दस किलो मैदा कुल तीन सौ रुपये');
+  assert.equal(total.items[0]?.price_basis, 'line_total');
+  assert.equal(total.items[0]?.rate, null);
+});
+
 const sample: Extraction = {
   retailer_name: 'Sharma Stores', retailer_evidence: 'Sharma Stores', instructions: null,
   items: [{ product_name: 'Amul butter', quantity: 2, unit_name: 'box', rate: 500, rate_unit: 'box',
