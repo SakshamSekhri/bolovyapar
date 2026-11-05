@@ -142,7 +142,7 @@ async function tick(callId?: string) {
           continue;
         }
         const order = await processVoiceOrder(call.supplier_business_id,
-          { buffer: audio.buffer, mimeType: 'audio/mp4', filename: 'consented-call.mp4' },
+          { buffer: audio.buffer, mimeType: 'audio/mp4', filename: 'consented-call.mp4', source: 'call' },
           call.retailer_business_id);
         await pool.query(`update public.voice_calls set recording_status='ready',transcript=$2,
           extracted_order=$3,recording_error=null,audio_retained_until=now()+interval '24 hours',

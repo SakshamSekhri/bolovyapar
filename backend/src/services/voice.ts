@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { env } from '../config/env.js';
 
-export type AudioSample = { buffer: Buffer; mimeType: string; filename: string };
+export type AudioSample = { buffer: Buffer; mimeType: string; filename: string; source?: 'call' | 'memo' };
 export type SpeechResult = { transcript: string; language_code: string | null; provider: string;
-  words?: { word: string; start: number; end: number }[] };
+  words?: { word: string; start: number; end: number }[];
+  quality?: { avgLogprob: number | null; maxCompressionRatio: number | null; maxNoSpeechProb: number | null } };
 export interface SpeechProvider { transcribe(sample: AudioSample, keyterms: string[]): Promise<SpeechResult> }
 
 async function providerResponse(response: globalThis.Response, provider: string) {
@@ -19,6 +20,7 @@ export class GroqWhisperSpeechProvider implements SpeechProvider {
     form.append('model', 'whisper-large-v3-turbo');
     form.append('response_format', 'verbose_json');
     form.append('timestamp_granularities[]', 'word');
+    if (sample.source === 'call') form.append('language', 'hi');
     const prompt = whisperPrompt(keyterms);
     if (prompt) form.append('prompt', prompt);
     const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
@@ -26,10 +28,19 @@ export class GroqWhisperSpeechProvider implements SpeechProvider {
       signal: AbortSignal.timeout(45000)
     });
     const data = z.object({ text: z.string(), language: z.string().nullable().optional(),
-      words: z.array(z.object({ word: z.string(), start: z.number(), end: z.number() })).optional() }).parse(await providerResponse(response, 'Groq Whisper'));
+      words: z.array(z.object({ word: z.string(), start: z.number(), end: z.number() })).optional(),
+      segments: z.array(z.object({ avg_logprob: z.number().optional(), compression_ratio: z.number().optional(),
+        no_speech_prob: z.number().optional() }).passthrough()).optional() }).parse(await providerResponse(response, 'Groq Whisper'));
     if (!data.text.trim()) throw new Error('Whisper did not recognize speech');
+    const segments = data.segments ?? [];
+    const logprobs = segments.flatMap((segment) => segment.avg_logprob === undefined ? [] : [segment.avg_logprob]);
+    const ratios = segments.flatMap((segment) => segment.compression_ratio === undefined ? [] : [segment.compression_ratio]);
+    const noSpeech = segments.flatMap((segment) => segment.no_speech_prob === undefined ? [] : [segment.no_speech_prob]);
     return { transcript: data.text.trim().slice(0, 10000), language_code: data.language ?? null,
-      provider: 'groq:whisper-large-v3-turbo', words: data.words?.slice(0, 2000) };
+      provider: 'groq:whisper-large-v3-turbo', words: data.words?.slice(0, 2000),
+      quality: { avgLogprob: logprobs.length ? logprobs.reduce((sum, value) => sum + value, 0) / logprobs.length : null,
+        maxCompressionRatio: ratios.length ? Math.max(...ratios) : null,
+        maxNoSpeechProb: noSpeech.length ? Math.max(...noSpeech) : null } };
   }
 }
 
@@ -75,6 +86,22 @@ export async function transcribeWithFallback(sample: AudioSample, keyterms: stri
     try { return await backup.transcribe(sample, keyterms); }
     catch (backupError) { throw new AggregateError([primaryError, backupError], 'Whisper and Sarvam transcription both failed'); }
   }
+}
+
+export function suspectWhisperResult(speech: SpeechResult, extraction: Extraction): boolean {
+  const quality = speech.quality;
+  if (quality?.avgLogprob !== null && quality?.avgLogprob !== undefined && quality.avgLogprob < -1) return true;
+  if (quality?.maxCompressionRatio !== null && quality?.maxCompressionRatio !== undefined && quality.maxCompressionRatio > 2.4) return true;
+  if (quality?.maxNoSpeechProb !== null && quality?.maxNoSpeechProb !== undefined && quality.maxNoSpeechProb > 0.65) return true;
+  const words = speech.transcript.toLocaleLowerCase('en-IN').split(/\s+/u).filter(Boolean);
+  const triples = new Map<string, number>();
+  for (let index = 0; index + 2 < words.length; index++) {
+    const phrase = words.slice(index, index + 3).join(' ');
+    const count = (triples.get(phrase) ?? 0) + 1;
+    if (count >= 3) return true;
+    triples.set(phrase, count);
+  }
+  return extraction.items.length === 0 && words.length >= 8;
 }
 
 // A self-hosted AI4Bharat adapter is available for evaluation on consented samples.
@@ -173,9 +200,10 @@ export async function recoverVoiceFieldsWithBackup(sample: AudioSample, keyterms
   const firstMatched = matchExtraction(extraction, speech.transcript, products, contacts);
   const needsCatalogRecovery = products.length > 0 && firstMatched.lines.some((line) => !line.product_id || !line.product_unit_id);
   const needsEmptyCatalogComparison = products.length === 0 && extraction.items.length > 0;
+  const suspectPrimary = sample.source === 'call' && suspectWhisperResult(speech, extraction);
   if (speech.provider !== 'groq:whisper-large-v3-turbo' ||
     (!extraction.items.some((item) => item.rate === null && item.price_basis !== 'budget' && item.price_basis !== 'line_total') &&
-      !needsCatalogRecovery && !needsEmptyCatalogComparison)) return unchanged;
+      !needsCatalogRecovery && !needsEmptyCatalogComparison && sample.source !== 'call' && !suspectPrimary)) return unchanged;
   try {
     const alternateSpeech = await backup.transcribe(sample, keyterms);
     const alternate = normalizeMarketExtraction(await extract(alternateSpeech.transcript), alternateSpeech.transcript);
@@ -190,6 +218,12 @@ export async function recoverVoiceFieldsWithBackup(sample: AudioSample, keyterms
       /(?:₹|रुप|रूप|rupee|rupay|\brs\b|\binr\b)/iu.test(item.evidence) &&
       (item.evidence.match(/\d+(?:[.,]\d+)?/g)?.some((value) => Number(value.replace(',', '.')) === item.rate) ?? true) &&
       !/(?:कुल|total|सभी के)/iu.test(item.evidence));
+    if (suspectPrimary && alternate.items.length > 0 && alternateHasCompleteEvidence &&
+      !alternate.items.some((item) => item.confidence < 0.6)) {
+      return { speech: alternateSpeech, extraction: alternate, recoveredRateIndices: [], recoveredProductIndices: [],
+        replacedByBackupIndices: alternate.items.map((_, index) => index),
+        alternativeSpeech: speech, alternativeExtraction: extraction };
+    }
     const firstIncomplete = extraction.items.length > 0 && extraction.items.some((item, index) =>
       item.rate === null || item.quantity === null || !item.product_name || !item.unit_name || item.ambiguous ||
       firstMatched.lines[index]?.quantity_milli === null || firstMatched.lines[index]?.rate_paise === null);

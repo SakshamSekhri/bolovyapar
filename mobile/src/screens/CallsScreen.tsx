@@ -38,6 +38,7 @@ export function CallsScreen({ route, navigation }: Props) {
   const [muted, setMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(false);
   const [bluetoothOn, setBluetoothOn] = useState(false);
+  const [routeBusy, setRouteBusy] = useState(false);
   const [inCall, setInCall] = useState(false);
   const [talking, setTalking] = useState<string | null>(null);
   const [captions, setCaptions] = useState<CallCaption[]>([]);
@@ -207,17 +208,23 @@ export function CallsScreen({ route, navigation }: Props) {
           <Text style={styles.phoneControlLabel}>{muted ? 'Unmute' : 'Mute'}</Text>
         </Pressable></Animated.View>
         <Animated.View style={[styles.phoneControl, { transform: [{ scale: speakerScale }] }]}><Pressable accessibilityRole="button" accessibilityLabel={speakerOn ? 'Turn speaker off' : 'Turn speaker on'}
-          accessibilityState={{ selected: speakerOn }} disabled={busy || !audio.current.supportsSpeaker} style={styles.phoneControl}
+          accessibilityState={{ selected: speakerOn }} disabled={busy || routeBusy || !audio.current.supportsSpeaker} style={styles.phoneControl}
           onPressIn={() => pressScale(speakerScale, true)} onPressOut={() => pressScale(speakerScale, false)}
-          onPress={() => { const next = !speakerOn; setSpeakerOn(next); setBluetoothOn(false); void audio.current?.setSpeaker(next).catch((cause) => { setSpeakerOn(!next); setError(message(cause)); }); }}>
+          onPress={() => { const callAudio = audio.current; if (!callAudio) return;
+            const next = !speakerOn; setRouteBusy(true);
+            void callAudio.setSpeaker(next).then(() => { setSpeakerOn(next); setBluetoothOn(false); })
+              .catch((cause) => setError(message(cause))).finally(() => setRouteBusy(false)); }}>
           <View style={[styles.phoneControlCircle, speakerOn && styles.phoneControlSelected]}><CallIcon kind="speaker" active={speakerOn} /></View>
           <Text style={styles.phoneControlLabel}>Speaker {speakerOn ? 'on' : 'off'}</Text>
         </Pressable></Animated.View>
         <Animated.View style={[styles.phoneControl, { transform: [{ scale: bluetoothScale }] }]}><Pressable accessibilityRole="button" accessibilityLabel={bluetoothOn ? 'Turn Bluetooth audio off' : 'Use Bluetooth audio'}
           accessibilityState={{ selected: bluetoothOn, disabled: !audio.current.supportsBluetooth }}
-          disabled={busy || !audio.current.supportsBluetooth} style={styles.phoneControl}
+          disabled={busy || routeBusy || !audio.current.supportsBluetooth} style={styles.phoneControl}
           onPressIn={() => pressScale(bluetoothScale, true)} onPressOut={() => pressScale(bluetoothScale, false)}
-          onPress={() => { const next = !bluetoothOn; setBluetoothOn(next); setSpeakerOn(false); void audio.current?.setBluetooth(next).catch((cause) => { setBluetoothOn(!next); setError(message(cause)); }); }}>
+          onPress={() => { const callAudio = audio.current; if (!callAudio) return;
+            const next = !bluetoothOn; setRouteBusy(true);
+            void callAudio.setBluetooth(next).then(() => { setBluetoothOn(next); setSpeakerOn(false); })
+              .catch((cause) => setError(message(cause))).finally(() => setRouteBusy(false)); }}>
           <View style={[styles.phoneControlCircle, bluetoothOn && styles.phoneControlSelected, !audio.current.supportsBluetooth && styles.phoneControlDisabled]}><CallIcon kind="bluetooth" active={bluetoothOn} /></View>
           <Text style={styles.phoneControlLabel}>Bluetooth</Text>
         </Pressable></Animated.View>

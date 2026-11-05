@@ -1,5 +1,6 @@
-import { AudioSession, registerGlobals } from '@livekit/react-native';
+import { AndroidAudioTypePresets, AudioSession, registerGlobals } from '@livekit/react-native';
 import { Room, RoomEvent } from 'livekit-client';
+import { Platform } from 'react-native';
 import type { CallAudio, CallCaption } from './callAudio';
 
 registerGlobals();
@@ -22,9 +23,16 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
     }).catch(() => {});
   });
   try {
+    await AudioSession.configureAudio({
+      android: { preferredOutputList: ['headset', 'bluetooth', 'earpiece', 'speaker'],
+        audioTypeOptions: AndroidAudioTypePresets.communication },
+      ios: { defaultOutput: 'earpiece' }
+    });
     await AudioSession.startAudioSession();
     await room.connect(url, token, { autoSubscribe: true });
-    await room.localParticipant.setMicrophoneEnabled(true);
+    await room.localParticipant.setMicrophoneEnabled(true, {
+      echoCancellation: true, noiseSuppression: true, autoGainControl: true
+    });
   } catch (error) {
     await room.disconnect();
     await AudioSession.stopAudioSession();
@@ -32,7 +40,14 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
     throw error;
   }
   let bluetoothAvailable = false;
-  try { bluetoothAvailable = (await AudioSession.getAudioOutputs()).includes('bluetooth'); }
+  try {
+    const outputs = await AudioSession.getAudioOutputs();
+    bluetoothAvailable = outputs.includes('bluetooth');
+    if (Platform.OS === 'android' && outputs.includes('earpiece') &&
+      !outputs.includes('headset') && !bluetoothAvailable) {
+      await AudioSession.selectAudioOutput('earpiece');
+    }
+  }
   catch { /* Speaker and earpiece remain available through system routing. */ }
   return {
     async leave() {
@@ -45,13 +60,13 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
     async setSpeaker(enabled) {
       const outputs = await AudioSession.getAudioOutputs();
       const target = enabled ? (outputs.includes('speaker') ? 'speaker' : 'force_speaker')
-        : (outputs.includes('earpiece') ? 'earpiece' : 'default');
+        : (outputs.includes('earpiece') ? 'earpiece' : outputs.includes('headset') ? 'headset' : 'default');
       if (!outputs.includes(target)) throw new Error('This audio output is unavailable');
       await AudioSession.selectAudioOutput(target);
     },
     async setBluetooth(enabled) {
       const outputs = await AudioSession.getAudioOutputs();
-      const target = enabled ? 'bluetooth' : (outputs.includes('earpiece') ? 'earpiece' : 'default');
+      const target = enabled ? 'bluetooth' : (outputs.includes('earpiece') ? 'earpiece' : outputs.includes('headset') ? 'headset' : 'default');
       if (!outputs.includes(target)) throw new Error('Bluetooth audio is not connected');
       await AudioSession.selectAudioOutput(target);
     }

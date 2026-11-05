@@ -444,7 +444,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     else if (parsed.matched.lines.some((item) => item.rate_paise === null))
       setNotice('One or more prices are missing or use a different unit. Enter a compatible rate before saving the bill.');
     else if (parsed.speech.provider.startsWith('sarvam:') && parsed.alternative_speech)
-      setNotice('Whisper missed part of this order. The order rows now use the clearer second transcription; review them before saving.');
+      setNotice('The order rows use the backup transcription. Review names, quantities and prices against the audio before saving.');
   }
   useEffect(() => {
     const callId = route.params?.callId;

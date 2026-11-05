@@ -33,7 +33,9 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
   try {
     await room.connect(url, token, { autoSubscribe: true });
     await room.startAudio();
-    await room.localParticipant.setMicrophoneEnabled(true);
+    await room.localParticipant.setMicrophoneEnabled(true, {
+      echoCancellation: true, noiseSuppression: true, autoGainControl: true
+    });
   } catch (error) {
     await room.disconnect();
     for (const element of elements) element.remove();

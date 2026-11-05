@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchExtraction, normalizeMarketExtraction, recoverVoiceFieldsWithBackup, transcribeWithFallback, whisperPrompt, type AudioSample, type Extraction, type SpeechProvider } from './voice.js';
+import { matchExtraction, normalizeMarketExtraction, recoverVoiceFieldsWithBackup, suspectWhisperResult, transcribeWithFallback, whisperPrompt, type AudioSample, type Extraction, type SpeechProvider } from './voice.js';
 import { evidenceClip } from './processVoiceOrder.js';
 
 test('review clip follows exact spoken item evidence and avoids a different item', () => {
@@ -68,6 +68,47 @@ test('Whisper is used first and Sarvam is called only when it fails', async () =
   const brokenWhisper: SpeechProvider = { async transcribe() { calls.push('whisper'); throw new Error('upstream failed'); } };
   assert.equal((await transcribeWithFallback(audio, [], brokenWhisper, sarvam)).provider, 'sarvam:saaras:v4');
   assert.deepEqual(calls, ['whisper', 'whisper', 'sarvam']);
+});
+
+test('suspect call Whisper text uses a complete evidenced Sarvam order', async () => {
+  const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav',
+    filename: 'call.wav', source: 'call' };
+  const primary = { transcript: 'कि आपकी है ग्राम में हु़ड़कों से अगों से कि आपकी है ग्राम में हु़ड़कों से अगों से',
+    language_code: 'hi', provider: 'groq:whisper-large-v3-turbo',
+    quality: { avgLogprob: -1.3, maxCompressionRatio: 1.5, maxNoSpeechProb: 0.2 } };
+  const broken: Extraction = { ...sample, retailer_name: null, retailer_evidence: null, items: [] };
+  const backupText = 'दो किलो मैदा 100 रुपये प्रति किलो';
+  const repaired: Extraction = { ...broken, items: [{ ...sample.items[0]!, product_name: 'मैदा',
+    quantity: 2, unit_name: 'किलो', rate: 100, rate_unit: 'किलो', price_basis: 'per_unit',
+    evidence: backupText, confidence: 0.9, ambiguous: false }] };
+  const backup: SpeechProvider = { async transcribe() { return { transcript: backupText,
+    language_code: 'hi-IN', provider: 'sarvam:saaras:v4' }; } };
+  const result = await recoverVoiceFieldsWithBackup(audio, [], primary, broken, [], [], backup,
+    async () => repaired);
+  assert.equal(suspectWhisperResult(primary, broken), true);
+  assert.equal(result.speech.provider, 'sarvam:saaras:v4');
+  assert.equal(result.extraction.items[0]?.rate, 100);
+  assert.deepEqual(result.replacedByBackupIndices, [0]);
+});
+
+test('call transcription keeps a sound Whisper result and shows the backup for review', async () => {
+  const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav',
+    filename: 'call.wav', source: 'call' };
+  const transcript = 'दो किलो मैदा 100 रुपये प्रति किलो';
+  const item = { ...sample.items[0]!, product_name: 'मैदा', quantity: 2,
+    unit_name: 'किलो', rate: 100, rate_unit: 'किलो', price_basis: 'per_unit' as const,
+    evidence: transcript, confidence: 0.95, ambiguous: false };
+  const extraction: Extraction = { ...sample, retailer_name: null, retailer_evidence: null, items: [item] };
+  const backup: SpeechProvider = { async transcribe() { return {
+    transcript: 'दो किलो मैदा 120 रुपये प्रति किलो', language_code: 'hi-IN', provider: 'sarvam:saaras:v4' }; } };
+  const first = { transcript, language_code: 'hi', provider: 'groq:whisper-large-v3-turbo',
+    quality: { avgLogprob: -0.2, maxCompressionRatio: 1.1, maxNoSpeechProb: 0.1 } };
+  const result = await recoverVoiceFieldsWithBackup(audio, [], first, extraction, [], [], backup,
+    async (text) => ({ ...extraction, items: [{ ...item, rate: 120, evidence: text }] }));
+  assert.equal(suspectWhisperResult(first, extraction), false);
+  assert.equal(result.speech.provider, 'groq:whisper-large-v3-turbo');
+  assert.equal(result.alternativeSpeech?.provider, 'sarvam:saaras:v4');
+  assert.equal(result.extraction.items[0]?.rate, 100);
 });
 
 test('exact catalog and packaging match preserves the spoken rate and discount', () => {

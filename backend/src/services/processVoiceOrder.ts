@@ -68,7 +68,7 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   if (linkedContactId) { matched.retailer_contact_id = linkedContactId; matched.retailer_issues = []; }
   for (const index of recoveredRateIndices) matched.lines[index]?.issues.push('Price recovered from backup transcription; verify it against the audio');
   for (const index of recoveredProductIndices) matched.lines[index]?.issues.push('Product name recovered from backup transcription; verify it against the audio');
-  for (const index of replacedByBackupIndices) matched.lines[index]?.issues.push('Primary transcription was incomplete; verify this item’s name, quantity, unit and price against the audio');
+  for (const index of replacedByBackupIndices) matched.lines[index]?.issues.push('Backup transcription selected; verify this item’s name, quantity, unit and price against the audio');
   const alternativeMatched = alternativeSpeech && alternativeExtraction
     ? matchExtraction(alternativeExtraction, alternativeSpeech.transcript, products, contacts) : null;
   const clips = extraction.items.map((item) => evidenceClip(item.evidence, speech.words));
