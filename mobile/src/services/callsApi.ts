@@ -10,6 +10,7 @@ export type Call = {
   captions_status: 'none' | 'starting' | 'active' | 'stopped' | 'failed';
   recording_status: 'none' | 'starting' | 'recording' | 'stopping' | 'processing' | 'ready' | 'failed';
   recording_error: string | null; transcript: string | null; extracted_order: unknown;
+  audio_retained_until: string | null; review_order_id: string | null;
 };
 export type CallChoices = { call_consent: true; recording_consent: boolean; captions_consent: boolean };
 
@@ -36,6 +37,9 @@ export const callsApi = {
   captionsConsent: (token: string, id: string, consent: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/captions-consent`, 'POST', { consent }),
   end: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/end`, 'POST'),
   process: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/process`, 'POST'),
+  audioUrl: (token: string, id: string) => request<{ url: string; expires_in_seconds: number }>(token, `/${encodeURIComponent(id)}/audio-url`),
+  linkOrder: (token: string, id: string, order_id: string) => request<{ linked: boolean }>(token, `/${encodeURIComponent(id)}/link-order`, 'POST', { order_id }),
+  releaseAudio: (token: string, id: string) => request<{ released: boolean }>(token, `/${encodeURIComponent(id)}/audio/release`, 'POST'),
   pushToken: (token: string, deviceToken: string) =>
     request<void>(token, '/push-token', 'PUT', { token: deviceToken, platform: 'android' }),
   removePushToken: (token: string, deviceToken: string) =>

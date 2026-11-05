@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
+import { RecordingPresets, createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -22,11 +22,12 @@ type Line = { key: number; search: string; productId: string; unitId: string; qu
   rateSource: 'spoken' | 'retailer' | 'catalog' | 'edited' | null;
   instructions: string; evidence: string; confidence: number | null; issues: string[]; reviewed: boolean; showAllProducts: boolean;
   oneOffApproved: boolean; unitName: string; spokenRateUnit: string; gstRate: string; hsnCode: string;
-  suggestions: { product_id: string; name: string; score: number }[]; spokenName: string; aliasDismissed: boolean };
+  suggestions: { product_id: string; name: string; score: number }[]; spokenName: string; aliasDismissed: boolean;
+  audioClip: { start_sec: number; end_sec: number } | null };
 const blankLine = (key: number): Line => ({ key, search: '', productId: '', unitId: '', quantity: '', rate: '', discount: '0',
   rateSource: null, instructions: '', evidence: '', confidence: null, issues: [], reviewed: false, showAllProducts: false,
   oneOffApproved: false, unitName: '', spokenRateUnit: '', gstRate: '', hsnCode: '', suggestions: [],
-  spokenName: '', aliasDismissed: false });
+  spokenName: '', aliasDismissed: false, audioClip: null });
 const message = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong';
 function audioMime(name: string, reported?: string) {
   if (reported?.startsWith('audio/') || reported === 'application/ogg') return reported;
@@ -147,6 +148,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const webSampleUrl = useRef<string | null>(null);
   const nextKey = useRef(1);
   const loadedCallId = useRef<string | null>(null);
+  const audioPlayer = useRef<ReturnType<typeof createAudioPlayer> | HTMLAudioElement | null>(null);
+  const [playingAudio, setPlayingAudio] = useState<string | null>(null);
+  const [callAudioUntil, setCallAudioUntil] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [meterHistory, setMeterHistory] = useState<number[]>(Array(18).fill(0));
   const [meterAvailable, setMeterAvailable] = useState(true);
@@ -201,9 +205,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       setError(null);
     }).catch((cause: unknown) => { if (active) setError(message(cause)); })
       .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
+    return () => { active = false; stopCallPlayback(); };
   }, [session]));
   useEffect(() => () => {
+    stopCallPlayback();
     if (timer.current) clearTimeout(timer.current);
     if (webMeter.current) {
       clearInterval(webMeter.current.interval);
@@ -213,6 +218,58 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     webRecorder.current?.stream.getTracks().forEach((track) => track.stop());
     if (webSampleUrl.current) URL.revokeObjectURL(webSampleUrl.current);
   }, []);
+
+  function stopCallPlayback() {
+    const player = audioPlayer.current;
+    audioPlayer.current = null;
+    if (Platform.OS === 'web' && player) { const webPlayer = player as HTMLAudioElement; webPlayer.pause(); webPlayer.src = ''; }
+    else if (player) { const nativePlayer = player as ReturnType<typeof createAudioPlayer>; nativePlayer.pause(); nativePlayer.release(); }
+    setPlayingAudio(null);
+  }
+
+  async function playCallAudio(key: string, clip?: { start_sec: number; end_sec: number } | null) {
+    if (!session || !route.params?.callId) return;
+    if (playingAudio === key) { stopCallPlayback(); return; }
+    stopCallPlayback(); setError(null);
+    try {
+      const { url } = await callsApi.audioUrl(session.access_token, route.params.callId);
+      setPlayingAudio(key);
+      if (Platform.OS === 'web') {
+        const player = new Audio(url);
+        audioPlayer.current = player;
+        player.onloadedmetadata = () => { if (clip) player.currentTime = clip.start_sec; };
+        player.ontimeupdate = () => { if (clip && player.currentTime >= clip.end_sec) stopCallPlayback(); };
+        player.onended = stopCallPlayback;
+        player.onerror = () => { setError('Could not play this call audio'); stopCallPlayback(); };
+        await player.play();
+      } else {
+        await setAudioModeAsync({ playsInSilentMode: true });
+        const player = createAudioPlayer({ uri: url }, { updateInterval: 150 });
+        audioPlayer.current = player;
+        let started = false;
+        player.addListener('playbackStatusUpdate', (status) => {
+          if (audioPlayer.current !== player) return;
+          if (status.error) { setError(status.error); stopCallPlayback(); return; }
+          if (!started && status.isLoaded) {
+            started = true;
+            void (clip ? player.seekTo(clip.start_sec) : Promise.resolve()).then(() => player.play())
+              .catch((cause: unknown) => { setError(message(cause)); stopCallPlayback(); });
+          }
+          if (started && (status.didJustFinish || clip && status.currentTime >= clip.end_sec)) stopCallPlayback();
+        });
+      }
+    } catch (cause) { setError(message(cause)); stopCallPlayback(); }
+  }
+
+  async function dismissCallDraft() {
+    if (!session || !route.params?.callId) return;
+    setBusy(true); setError(null); stopCallPlayback();
+    try {
+      await callsApi.releaseAudio(session.access_token, route.params.callId);
+      setCallAudioUntil(null); navigation.navigate('Calls');
+    } catch (cause) { setError(message(cause)); }
+    finally { setBusy(false); }
+  }
 
   const selectedContact = contacts.find((contact) => contact.id === contactId);
   const retailerMatches = useMemo(() => matchingRetailers(contacts, retailerSearch), [contacts, retailerSearch]);
@@ -369,7 +426,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     setContactId(parsed.matched.retailer_contact_id ?? '');
     setRetailerSearch(''); setRetailerReviewed(false); setPlace('');
     setInstructions(parsed.extraction.instructions ?? '');
-    setLines(parsed.matched.lines.map((item) => ({
+    setLines(parsed.matched.lines.map((item, index) => ({
       key: nextKey.current++, search: item.product_name, productId: item.product_id ?? '', unitId: item.product_unit_id ?? '',
       quantity: item.quantity_milli === null ? '' : decimal(item.quantity_milli, 3),
       rate: item.rate_paise === null ? '' : decimal(item.rate_paise, 2), rateSource: item.rate_source,
@@ -378,7 +435,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       reviewed: false, showAllProducts: false, oneOffApproved: false,
       unitName: displayUnit(item.unit_name ?? item.rate_unit ?? ''), spokenRateUnit: item.rate_unit ?? '',
       gstRate: account?.business?.gstin ? '' : '0', hsnCode: '',
-      suggestions: item.suggestions ?? [], spokenName: item.product_name, aliasDismissed: false
+      suggestions: item.suggestions ?? [], spokenName: item.product_name, aliasDismissed: false,
+      audioClip: parsed.audio_clips?.[index] ?? null
     })));
     const contact = contacts.find((item) => item.id === parsed.matched.retailer_contact_id);
     setPlace(contact?.state ?? account?.business?.state ?? '');
@@ -396,6 +454,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       if (call.recording_status !== 'ready' || !call.extracted_order)
         throw new Error('The call draft is not ready yet. Use a voice memo if recording failed.');
       applyVoiceResult(call.extracted_order as VoiceResult);
+      setCallAudioUntil(call.audio_retained_until);
+      setSavedOrderId(call.review_order_id);
       setNotice('Call draft loaded. Check the transcript, retailer, items, quantities and prices before saving.');
     }).catch((cause) => { loadedCallId.current = null; setError(message(cause)); });
   // The review screen loads a given call draft once after its catalog data is ready.
@@ -407,7 +467,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       ...item, issues: item.issues.includes(warning) ? item.issues : [...item.issues, warning]
     })) };
     applyVoiceResult({ ...result, speech: result.alternative_speech, extraction: result.alternative_extraction,
-      matched: otherMatched, alternative_speech: result.speech, alternative_extraction: result.extraction,
+      matched: otherMatched, audio_clips: [], alternative_speech: result.speech, alternative_extraction: result.extraction,
       alternative_matched: result.matched });
     setNotice('The order fields now use the other transcription. Review every item before saving.');
   }
@@ -483,10 +543,13 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const data = orderInput();
       const { order } = await commerceApi.saveOrder(session.access_token, { ...data, expected_total_paise: currentQuote.total_paise }, savedOrderId ?? undefined);
       setSavedOrderId(order);
+      if (route.params?.callId && callAudioUntil && new Date(callAudioUntil).getTime() > Date.now())
+        await callsApi.linkOrder(session.access_token, route.params.callId, order);
       if (confirm) {
         try { await commerceApi.confirm(session.access_token, order); }
         catch (cause) { setNotice(`Draft ${order} was saved, but confirmation failed: ${message(cause)}`); return; }
       }
+      stopCallPlayback(); setCallAudioUntil(null);
       setResult(null); setLines([]); setSample(null); setSavedOrderId(null);
       navigation.navigate('Orders', { orderId: order, openSend: confirm,
         notice: confirm ? 'Order confirmed. Its confirmation PDF is ready. A tax invoice is issued separately when GST details are complete.'
@@ -522,6 +585,16 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       {busy ? <ActivityIndicator color={colors.primary} /> : null}
     </AppCard>
     {result ? <>
+      {route.params?.callId ? <AppCard style={styles.card}>
+        <SectionTitle>Call audio review</SectionTitle>
+        {callAudioUntil && new Date(callAudioUntil).getTime() > Date.now() ? <>
+          <Text style={styles.hint}>Available until {new Date(callAudioUntil).toLocaleString('en-IN')}. Saved privately and removed after order confirmation, dismissal, or expiry.</Text>
+          <Row><AppButton title={playingAudio === 'full' ? 'Stop playback' : 'Play full call'} variant="secondary"
+            onPress={() => void playCallAudio('full')} />
+            <AppButton title="Dismiss draft and delete audio" variant="secondary" disabled={busy}
+              onPress={() => void dismissCallDraft()} /></Row>
+        </> : <Text style={styles.hint}>Call audio is no longer available. The transcript remains for review.</Text>}
+      </AppCard> : null}
       <AppCard style={styles.card}>
         <SectionTitle>Transcript used for this order</SectionTitle>
         <Text selectable style={styles.body}>{result.speech.transcript}</Text>
@@ -594,6 +667,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         return <AppCard key={line.key} style={styles.card}>
           <Row><SectionTitle>Item {index + 1}</SectionTitle><AppButton title="Remove" variant="secondary" onPress={() => setLines((current) => current.filter((item) => item.key !== line.key))} /></Row>
           {line.evidence ? <Text style={styles.hint}>Heard: “{line.evidence}” · AI confidence {Math.round((line.confidence ?? 0) * 100)}%</Text> : <Text style={styles.hint}>Added manually</Text>}
+          {route.params?.callId && callAudioUntil && new Date(callAudioUntil).getTime() > Date.now() && line.audioClip ?
+            <AppButton title={playingAudio === String(line.key) ? 'Stop playback' : 'Play this item'} variant="secondary"
+              onPress={() => void playCallAudio(String(line.key), line.audioClip)} /> : null}
           {safeOtherName && otherHearing ? <Row><Text style={styles.hint}>Other transcription heard: “{otherHearing.product_name}”</Text>
             <AppButton title="Use other name" variant="secondary" onPress={() => updateLine(line.key, {
               search: otherHearing.product_name, productId: '', unitId: '', evidence: otherHearing.evidence,

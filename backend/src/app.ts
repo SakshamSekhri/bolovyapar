@@ -6,6 +6,7 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { healthRouter } from './routes/health.js';
 import { accountRouter } from './routes/account.js';
+import { pruneOldCallData } from './services/callDraftWorker.js';
 
 export const app = express();
 
@@ -17,6 +18,14 @@ const corsOrigin = env.CORS_ORIGIN?.split(',').map((origin) => origin.trim())
 if (corsOrigin) app.use(cors({ origin: corsOrigin }));
 app.use(express.json({ limit: '1mb' }));
 app.use('/api/health', healthRouter);
+app.get('/api/internal/cleanup-call-audio', async (request, response) => {
+  if (!env.CRON_SECRET || request.header('authorization') !== `Bearer ${env.CRON_SECRET}`) {
+    response.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Not authorized' } });
+    return;
+  }
+  await pruneOldCallData();
+  response.json({ cleaned: true });
+});
 app.use('/api/account', (_request, response, next) => {
   response.setHeader('Cache-Control', 'no-store');
   next();

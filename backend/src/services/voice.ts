@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 
 export type AudioSample = { buffer: Buffer; mimeType: string; filename: string };
-export type SpeechResult = { transcript: string; language_code: string | null; provider: string };
+export type SpeechResult = { transcript: string; language_code: string | null; provider: string;
+  words?: { word: string; start: number; end: number }[] };
 export interface SpeechProvider { transcribe(sample: AudioSample, keyterms: string[]): Promise<SpeechResult> }
 
 async function providerResponse(response: globalThis.Response, provider: string) {
@@ -17,15 +18,18 @@ export class GroqWhisperSpeechProvider implements SpeechProvider {
     form.append('file', new Blob([new Uint8Array(sample.buffer)], { type: sample.mimeType }), sample.filename);
     form.append('model', 'whisper-large-v3-turbo');
     form.append('response_format', 'verbose_json');
+    form.append('timestamp_granularities[]', 'word');
     const prompt = whisperPrompt(keyterms);
     if (prompt) form.append('prompt', prompt);
     const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
       method: 'POST', headers: { Authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form,
       signal: AbortSignal.timeout(45000)
     });
-    const data = z.object({ text: z.string(), language: z.string().nullable().optional() }).parse(await providerResponse(response, 'Groq Whisper'));
+    const data = z.object({ text: z.string(), language: z.string().nullable().optional(),
+      words: z.array(z.object({ word: z.string(), start: z.number(), end: z.number() })).optional() }).parse(await providerResponse(response, 'Groq Whisper'));
     if (!data.text.trim()) throw new Error('Whisper did not recognize speech');
-    return { transcript: data.text.trim().slice(0, 10000), language_code: data.language ?? null, provider: 'groq:whisper-large-v3-turbo' };
+    return { transcript: data.text.trim().slice(0, 10000), language_code: data.language ?? null,
+      provider: 'groq:whisper-large-v3-turbo', words: data.words?.slice(0, 2000) };
   }
 }
 

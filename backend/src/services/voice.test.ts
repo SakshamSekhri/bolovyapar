@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { matchExtraction, normalizeMarketExtraction, recoverVoiceFieldsWithBackup, transcribeWithFallback, whisperPrompt, type AudioSample, type Extraction, type SpeechProvider } from './voice.js';
+import { evidenceClip } from './processVoiceOrder.js';
+
+test('review clip follows exact spoken item evidence and avoids a different item', () => {
+  const words = [
+    { word: 'तीन', start: 0.2, end: 0.5 }, { word: 'किलो', start: 0.5, end: 0.9 },
+    { word: 'राजमा', start: 0.9, end: 1.4 }, { word: '120', start: 1.4, end: 1.9 },
+    { word: 'रुपये', start: 1.9, end: 2.3 }, { word: 'तेल', start: 4.0, end: 4.4 }
+  ];
+  assert.deepEqual(evidenceClip('किलो राजमा 120 रुपये', words), { start_sec: 0, end_sec: 3 });
+  assert.equal(evidenceClip('किलो चीनी 120 रुपये', words), null);
+});
 
 const sample: Extraction = {
   retailer_name: 'Sharma Stores', retailer_evidence: 'Sharma Stores', instructions: null,

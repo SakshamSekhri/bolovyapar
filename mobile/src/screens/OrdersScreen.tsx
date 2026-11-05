@@ -3,6 +3,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { ActivityIndicator, Alert, AppState, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { randomUUID } from 'expo-crypto';
+import * as Speech from 'expo-speech';
 import QRCode from 'react-native-qrcode-svg';
 import type { RootStackParams } from '../../App';
 import { useAuth } from '../auth/AuthProvider';
@@ -55,6 +56,25 @@ export function OrdersScreen({ navigation, route }: Props) {
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null); const [message, setMessage] = useState<string | null>(null);
   const [shareDocument, setShareDocument] = useState<PdfDocument | null>(null);
+  const [readingBill, setReadingBill] = useState(false);
+  const [readbackLanguage, setReadbackLanguage] = useState<'hi-IN' | 'en-IN'>('hi-IN');
+  useEffect(() => () => { Speech.stop(); }, []);
+  useEffect(() => { Speech.stop(); setReadingBill(false); }, [detail?.order.id]);
+  useFocusEffect(useCallback(() => () => { Speech.stop(); setReadingBill(false); }, []));
+
+  function readBillAloud() {
+    if (!detail || detail.order.status === 'draft') return;
+    Speech.stop();
+    const hindi = readbackLanguage === 'hi-IN';
+    const items = detail.lines.map((line) => `${displayQuantity(line.quantity_milli, line.unit_name)} ${line.product_name}, ${rupees(line.total_paise)}`);
+    const summary = hindi
+      ? `बिल ${detail.order.invoice_number ?? detail.order.id.slice(0, 8)}। ${items.join('। ')}। कुल राशि ${rupees(detail.order.total_paise)}। बकाया ${rupees(detail.order.total_paise - detail.order.paid_paise)}।`
+      : `Bill ${detail.order.invoice_number ?? detail.order.id.slice(0, 8)}. ${items.join('. ')}. Total ${rupees(detail.order.total_paise)}. Balance due ${rupees(detail.order.total_paise - detail.order.paid_paise)}.`;
+    setReadingBill(true);
+    Speech.speak(summary, { language: readbackLanguage, rate: 0.9,
+      onDone: () => setReadingBill(false), onStopped: () => setReadingBill(false),
+      onError: () => { setReadingBill(false); setError('Speech playback is unavailable on this device'); } });
+  }
 
   const load = useCallback(async () => {
     if (!session) return;
@@ -407,6 +427,13 @@ export function OrdersScreen({ navigation, route }: Props) {
       <Text style={styles.name}>Subtotal {rupees(detail.order.subtotal_paise)} · Discount {rupees(detail.order.discount_paise)}</Text>
       <Text style={styles.muted}>Taxable {rupees(detail.order.taxable_paise)} · CGST {rupees(detail.order.cgst_paise)} · SGST {rupees(detail.order.sgst_paise)} · IGST {rupees(detail.order.igst_paise)}</Text>
       <Text style={styles.name}>Total {rupees(detail.order.total_paise)} · Paid {rupees(detail.order.paid_paise)} · Due {rupees(detail.order.total_paise-detail.order.paid_paise)}</Text>
+      {detail.order.status !== 'draft' ? <View style={styles.delivery}>
+        <SectionTitle>Listen to bill summary</SectionTitle>
+        <Row><Choice title="Hindi" selected={readbackLanguage === 'hi-IN'} onPress={() => setReadbackLanguage('hi-IN')} />
+          <Choice title="English" selected={readbackLanguage === 'en-IN'} onPress={() => setReadbackLanguage('en-IN')} /></Row>
+        <Row><AppButton title={readingBill ? 'Read again' : 'Read bill aloud'} variant="secondary" onPress={readBillAloud} />
+          {readingBill ? <AppButton title="Stop" variant="secondary" onPress={() => { Speech.stop(); setReadingBill(false); }} /> : null}</Row>
+      </View> : null}
       {supplier && detail.order.status === 'draft' ? <Row><AppButton title="Edit draft" variant="secondary" onPress={editDraft} />
         <AppButton title="Confirm order" disabled={busy} onPress={() => void act('confirm')} /></Row> : null}
       {supplier && detail.order.status === 'confirmed' ? <View style={styles.invoiceStatus}>

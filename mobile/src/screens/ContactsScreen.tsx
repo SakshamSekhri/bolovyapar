@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
+import * as DeviceContacts from 'expo-contacts/legacy';
 import { useAuth } from '../auth/AuthProvider';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
@@ -17,6 +18,7 @@ export function ContactsScreen() {
   const [editing, setEditing] = useState<Contact | null>(null); const [formOpen, setFormOpen] = useState(false);
   const [name, setName] = useState(''); const [retailerId, setRetailerId] = useState<string | null>(null);
   const [phone, setPhone] = useState(''); const [email, setEmail] = useState(''); const [address, setAddress] = useState('');
+  const [phoneChoices, setPhoneChoices] = useState<string[]>([]);
   const [city, setCity] = useState(''); const [state, setState] = useState(''); const [postal, setPostal] = useState('');
   const [gstin, setGstin] = useState(''); const [notes, setNotes] = useState('');
   const [priceContact, setPriceContact] = useState<Contact | null>(null); const [priceUnit, setPriceUnit] = useState(''); const [price, setPrice] = useState('');
@@ -40,6 +42,26 @@ export function ContactsScreen() {
     setName(contact?.name ?? ''); setRetailerId(contact?.retailer_business_id ?? null); setPhone(contact?.phone ?? ''); setEmail(contact?.email ?? '');
     setAddress(contact?.address_line1 ?? ''); setCity(contact?.city ?? ''); setState(contact?.state ?? ''); setPostal(contact?.postal_code ?? '');
     setGstin(contact?.gstin ?? ''); setNotes(contact?.notes ?? '');
+    setPhoneChoices([]);
+  }
+  async function pickPhoneContact() {
+    setError(null);
+    try {
+      const permission = await DeviceContacts.requestPermissionsAsync();
+      if (!permission.granted) throw new Error('Allow Contacts access to choose a phone number');
+      const selected = await DeviceContacts.presentContactPickerAsync();
+      if (!selected) return;
+      const contact = await DeviceContacts.getContactByIdAsync(selected.id,
+        [DeviceContacts.Fields.PhoneNumbers, DeviceContacts.Fields.Emails]);
+      const numbers = [...new Set((contact?.phoneNumbers ?? selected.phoneNumbers ?? [])
+        .map((item) => item.number?.trim()).filter((number): number is string => Boolean(number)))];
+      if (!numbers.length) throw new Error('This contact has no phone number');
+      setName((contact?.name ?? selected.name ?? '').trim());
+      setPhone(numbers[0]!); setPhoneChoices(numbers);
+      const chosenEmail = (contact?.emails ?? selected.emails ?? []).find((item) => item.email?.trim())?.email;
+      if (chosenEmail) setEmail(chosenEmail.trim());
+      setMessage('Contact details filled in. Check them before saving.');
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not pick a contact'); }
   }
   async function save() {
     if (!session) return;
@@ -89,6 +111,8 @@ export function ContactsScreen() {
     <Notice error={error} message={message} />
     {formOpen ? <AppCard style={styles.card}>
       <SectionTitle>{editing ? 'Edit retailer' : 'New retailer'}</SectionTitle>
+      {Platform.OS !== 'web' ? <AppButton title="Pick from phone contacts" variant="secondary"
+        disabled={busy} onPress={() => void pickPhoneContact()} /> : null}
       <AppField label="Retailer name" value={name} onChangeText={setName} />
       <Text style={styles.label}>Linked app account (optional)</Text>
       <Row><Choice title="Manual contact" selected={!retailerId} onPress={() => setRetailerId(null)} />
@@ -96,6 +120,8 @@ export function ContactsScreen() {
           onPress={() => setRetailerId(link.retailer_business_id)} />)}</Row>
       <Row><View style={styles.field}><AppField label="Phone" value={phone} onChangeText={setPhone} keyboardType="phone-pad" /></View>
         <View style={styles.field}><AppField label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" /></View></Row>
+      {phoneChoices.length > 1 ? <Row>{phoneChoices.map((number) => <Choice key={number} title={number}
+        selected={phone === number} onPress={() => setPhone(number)} />)}</Row> : null}
       <AppField label="Address" value={address} onChangeText={setAddress} />
       <Row><View style={styles.field}><AppField label="City" value={city} onChangeText={setCity} /></View>
         <View style={styles.field}><AppField label="State" value={state} onChangeText={setState} /></View>

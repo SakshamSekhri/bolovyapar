@@ -32,6 +32,12 @@ test('unknown routes use a structured 404', async () => {
   assert.deepEqual(await response.json(), { error: { code: 'NOT_FOUND', message: 'Route not found' } });
 });
 
+test('call audio cleanup endpoint rejects unauthenticated requests', async () => {
+  const response = await fetch(`${baseUrl}/api/internal/cleanup-call-audio`);
+  assert.equal(response.status, 401);
+  assert.deepEqual(await response.json(), { error: { code: 'UNAUTHORIZED', message: 'Not authorized' } });
+});
+
 test('account routes require a verified bearer session', async () => {
   const response = await fetch(`${baseUrl}/api/account/me`);
   assert.equal(response.status, env.SUPABASE_URL && env.SUPABASE_PUBLISHABLE_KEY ? 401 : 503);

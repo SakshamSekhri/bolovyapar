@@ -7,7 +7,7 @@ import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { captionsConfigured, createCallRoom, livekitConfigured, participantToken, recordingConfigured, startCallCaptions, stopCallCaptions, startCallRecording, stopCallRecording } from '../services/livekit.js';
 import { notifyCall, pushConfigured } from '../services/callPush.js';
-import { processCallDraftNow } from '../services/callDraftWorker.js';
+import { processCallDraftNow, releaseCallAudio, signedCallAudioUrl } from '../services/callDraftWorker.js';
 
 export const callsRouter = Router();
 const uuid = z.uuid();
@@ -49,7 +49,9 @@ function view(call: Record<string, unknown>, ownerId?: string) {
   delete safe.retailer_user_id;
   delete safe.room_id;
   delete safe.captions_dispatch_id;
-  if (ownerId && supplier !== ownerId) return { ...safe, transcript: null, extracted_order: null };
+  delete safe.recording_egress_ids;
+  if (ownerId && supplier !== ownerId) return { ...safe, transcript: null, extracted_order: null,
+    audio_retained_until: null, review_order_id: null };
   return safe;
 }
 
@@ -92,6 +94,7 @@ callsRouter.get('/', handle(async (_request, response) => {
     where status='ringing' and created_at<now()-interval '90 seconds'`);
   const result = await db().query(`select c.id,c.status,c.created_at,c.answered_at,c.ended_at,
     c.supplier_call_consent_at,c.retailer_call_consent_at,
+    c.audio_retained_until,c.review_order_id,
     c.supplier_consent_at,c.retailer_consent_at,c.recording_status,c.recording_error,
     c.supplier_captions_consent_at,c.retailer_captions_consent_at,c.captions_status,
     c.transcript,c.extracted_order,s.name supplier_name,r.name retailer_name,
@@ -322,4 +325,48 @@ callsRouter.post('/:id/process', handle(async (request, response) => {
   const current = await db().connect();
   try { response.json({ call: view(await callForUser(current, id.data, userId(response)), userId(response)) }); }
   finally { current.release(); }
+}));
+
+callsRouter.get('/:id/audio-url', handle(async (request, response) => {
+  const id = uuid.safeParse(request.params.id);
+  if (!id.success) throw new CallError(400, 'Invalid call ID');
+  const client = await db().connect();
+  try {
+    const call = await callForUser(client, id.data, userId(response));
+    if (call.supplier_user_id !== userId(response)) throw new CallError(403, 'Only the supplier can review call audio');
+    if (call.status !== 'ended' || call.recording_status !== 'ready' ||
+      !call.supplier_consent_at || !call.retailer_consent_at ||
+      !call.audio_retained_until || new Date(String(call.audio_retained_until)).getTime() <= Date.now())
+      throw new CallError(410, 'Call audio is no longer available');
+    response.json({ url: await signedCallAudioUrl(call.room_id), expires_in_seconds: 120 });
+  } finally { client.release(); }
+}));
+
+callsRouter.post('/:id/link-order', handle(async (request, response) => {
+  const id = uuid.safeParse(request.params.id), orderId = uuid.safeParse(request.body?.order_id);
+  if (!id.success || !orderId.success) throw new CallError(400, 'Invalid call or order ID');
+  const client = await db().connect();
+  try {
+    const call = await callForUser(client, id.data, userId(response));
+    if (call.supplier_user_id !== userId(response) || call.recording_status !== 'ready' ||
+      !call.audio_retained_until || new Date(String(call.audio_retained_until)).getTime() <= Date.now())
+      throw new CallError(403, 'Call draft is unavailable');
+    const order = await client.query(`select id from public.orders where id=$1 and supplier_business_id=$2 and status='draft'`,
+      [orderId.data, call.supplier_business_id]);
+    if (!order.rows.length) throw new CallError(404, 'Order not found');
+    await client.query('update public.voice_calls set review_order_id=$2 where id=$1', [id.data, orderId.data]);
+    response.json({ linked: true });
+  } finally { client.release(); }
+}));
+
+callsRouter.post('/:id/audio/release', handle(async (request, response) => {
+  const id = uuid.safeParse(request.params.id);
+  if (!id.success) throw new CallError(400, 'Invalid call ID');
+  const client = await db().connect();
+  try {
+    const call = await callForUser(client, id.data, userId(response));
+    if (call.supplier_user_id !== userId(response)) throw new CallError(403, 'Only the supplier can release call audio');
+  } finally { client.release(); }
+  await releaseCallAudio(id.data);
+  response.json({ released: true });
 }));

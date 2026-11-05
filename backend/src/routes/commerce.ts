@@ -2,6 +2,8 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
 import { pool } from '../database/pool.js';
+import { logger } from '../config/logger.js';
+import { releaseCallAudioForOrder } from '../services/callDraftWorker.js';
 import { calculateLine, financialYear, sumBill, type TaxMode } from '../services/billing.js';
 import { renderOrderPdf } from '../services/orderPdf.js';
 
@@ -502,6 +504,8 @@ commerceRouter.post('/orders/:id/confirm', handler(async (request, response) => 
     await client.query(`insert into public.business_audit_log(supplier_business_id,actor_id,entity_type,entity_id,action)
       values($1,$2,'order',$3,'confirmed')`, [seller.id,authId(response),orderId]);
   });
+  await releaseCallAudioForOrder(orderId).catch((error) =>
+    logger.warn({ err: error, orderId }, 'Confirmed order call audio deletion will be retried'));
   response.json({ confirmed: true });
 }));
 commerceRouter.post('/orders/:id/invoice', handler(async (request, response) => {

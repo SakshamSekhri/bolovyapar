@@ -2,7 +2,26 @@ import { pool } from '../database/pool.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { extractOrder, matchExtraction, recoverVoiceFieldsWithBackup, transcribeWithFallback,
-  type AudioSample, type CatalogContact, type CatalogProduct } from './voice.js';
+  type AudioSample, type CatalogContact, type CatalogProduct, type SpeechResult } from './voice.js';
+
+export function evidenceClip(evidence: string, words: SpeechResult['words']) {
+  if (!evidence || !words?.length) return null;
+  const normalize = (value: string) => value.normalize('NFKC').toLocaleLowerCase('en-IN')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+  const wanted = normalize(evidence).split(/\s+/).filter(Boolean);
+  const heard = words.map((item) => normalize(item.word));
+  if (!wanted.length) return null;
+  for (let index = 0; index <= heard.length - wanted.length; index++) {
+    if (!wanted.every((token, offset) => heard[index + offset] === token)) continue;
+    const first = words[index]!, last = words[index + wanted.length - 1]!;
+    if (!Number.isFinite(first.start) || !Number.isFinite(last.end) || last.end <= first.start) return null;
+    const duration = Math.min(6, Math.max(3, last.end - first.start + 0.8));
+    const start_sec = Math.max(0, (first.start + last.end - duration) / 2);
+    return { start_sec: Math.round(start_sec * 10) / 10,
+      end_sec: Math.round((start_sec + duration) * 10) / 10 };
+  }
+  return null;
+}
 
 export async function processVoiceOrder(supplierBusinessId: string, sample: AudioSample, retailerBusinessId?: string) {
   const startedAt = Date.now();
@@ -52,7 +71,10 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   for (const index of replacedByBackupIndices) matched.lines[index]?.issues.push('Primary transcription was incomplete; verify this item’s name, quantity, unit and price against the audio');
   const alternativeMatched = alternativeSpeech && alternativeExtraction
     ? matchExtraction(alternativeExtraction, alternativeSpeech.transcript, products, contacts) : null;
-  return { speech, alternative_speech: alternativeSpeech, alternative_extraction: alternativeExtraction,
+  const clips = extraction.items.map((item) => evidenceClip(item.evidence, speech.words));
+  const { words: _speechWords, ...publicSpeech } = speech;
+  const publicAlternative = alternativeSpeech ? (({ words: _alternativeWords, ...rest }) => rest)(alternativeSpeech) : null;
+  return { speech: publicSpeech, alternative_speech: publicAlternative, alternative_extraction: alternativeExtraction,
     alternative_matched: alternativeMatched, extraction, matched,
-    consent_recorded_at: new Date().toISOString(), audio_retained: false };
+    audio_clips: clips, consent_recorded_at: new Date().toISOString(), audio_retained: false };
 }
