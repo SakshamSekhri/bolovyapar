@@ -34,7 +34,7 @@ export type RootStackParams = {
   Connection: undefined;
   Products: undefined;
   Contacts: undefined;
-  Orders: { orderId?: string; openSend?: boolean; notice?: string } | undefined;
+  Orders: { orderId?: string; deliveryId?: string; openSend?: boolean; notice?: string } | undefined;
   VoiceOrder: { callId?: string } | undefined;
   Calls: { callId?: string; autoJoin?: boolean; initialCall?: Call; join?: { token: string; url: string } } | undefined;
 };
@@ -54,6 +54,7 @@ export default function App() {
 function AppNavigator() {
   const { session, account, loading, error, recoveryMode, refreshAccount } = useAuth();
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
+  const [pendingDeliveryId, setPendingDeliveryId] = useState<string | null>(null);
   const [pendingCallAction, setPendingCallAction] = useState<{ id: string; action: 'accept' | 'decline'; caller: string; recording: boolean; captions: boolean } | null>(null);
   const [pendingOpenCallId, setPendingOpenCallId] = useState<string | null>(null);
   const [readyCall, setReadyCall] = useState<{ id: string; autoJoin: boolean; call?: Call; join?: { token: string; url: string } } | null>(null);
@@ -67,7 +68,9 @@ function AppNavigator() {
     let active = true;
     let removeNotifications: (() => void) | undefined;
     const openCall = (callId: string, kind = 'incoming') => {
-      if (!active || !navigationRef.isReady()) return;
+      if (!active) return;
+      if (kind === 'bill_received') { setPendingDeliveryId(callId); return; }
+      if (!navigationRef.isReady()) return;
       lastIncomingCall.current = callId;
       if (kind === 'draft_ready' && account.business?.kind === 'supplier')
         navigationRef.navigate('VoiceOrder', { callId });
@@ -156,6 +159,11 @@ function AppNavigator() {
     navigationRef.navigate('Calls', { callId: pendingOpenCallId });
     setPendingOpenCallId(null);
   }, [pendingOpenCallId, session, account?.business, navigationEpoch]);
+  useEffect(() => {
+    if (!pendingDeliveryId || !session || account?.business?.kind !== 'retailer' || !navigationRef.isReady()) return;
+    navigationRef.navigate('Orders', { deliveryId: pendingDeliveryId });
+    setPendingDeliveryId(null);
+  }, [pendingDeliveryId, session, account?.business, navigationEpoch]);
   useEffect(() => {
     if (loading || recoveryMode || error || !session || !account?.business || !pendingOrderId || !navigationRef.isReady()) return;
     navigationRef.navigate('Orders', { orderId: pendingOrderId, notice: 'Opened from order QR code.' });

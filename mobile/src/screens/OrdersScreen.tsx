@@ -51,6 +51,8 @@ export function OrdersScreen({ navigation, route }: Props) {
   const [orderSearch,setOrderSearch]=useState('');
   const [orderFilter,setOrderFilter]=useState<'all'|'draft'|'confirmed'|'invoiced'|'outstanding'>('all');
   const [billSearch,setBillSearch]=useState('');
+  const [focusedDeliveryId,setFocusedDeliveryId]=useState<string|null>(null);
+  const billSectionY=useRef(0);
   const paymentWaiting = detail ? pendingOps.some((op) => op.orderId === detail.order.id && op.kind === 'payment') : false;
   const dispatchWaiting = detail ? pendingOps.some((op) => op.orderId === detail.order.id && op.kind === 'dispatch') : false;
   const [offline, setOffline] = useState(false);
@@ -164,6 +166,19 @@ export function OrdersScreen({ navigation, route }: Props) {
     if (route.params?.notice) setMessage(route.params.notice);
     navigation.setParams({ orderId: undefined, openSend: undefined, notice: undefined });
   }, [route.params?.orderId, route.params?.openSend, route.params?.notice, navigation, show]);
+  useEffect(() => {
+    const deliveryId = route.params?.deliveryId;
+    if (!deliveryId || supplier) return;
+    setFocusedDeliveryId(deliveryId);
+    setBillSearch('');
+    void load();
+    navigation.setParams({ deliveryId: undefined });
+  }, [route.params?.deliveryId, supplier, navigation, load]);
+  useEffect(() => {
+    if (!focusedDeliveryId) return;
+    const timer = setTimeout(() => scrollViewRef.current?.scrollTo({ y: billSectionY.current, animated: true }), 150);
+    return () => clearTimeout(timer);
+  }, [focusedDeliveryId, receivedBills]);
   function openNew() { setDetail(null); setEditingId(null); setEditingVersion(null); setContactId(''); setPlace(''); setInstructions(''); setLines([newLine()]); setFormOpen(true); setError(null); }
   function editDraft() {
     if (!detail || detail.order.status !== 'draft') return;
@@ -347,9 +362,9 @@ export function OrdersScreen({ navigation, route }: Props) {
       .some((value)=>value?.toLocaleLowerCase().includes(orderTerm));
   });
   const billTerm=billSearch.trim().toLocaleLowerCase();
-  const visibleBills=receivedBills.filter((bill)=>!billTerm ||
+  const visibleBills=receivedBills.filter((bill)=>(!focusedDeliveryId || bill.id===focusedDeliveryId) && (!billTerm ||
     [bill.supplier_name,bill.billed_to_name,bill.invoice_number,bill.order_id]
-      .some((value)=>value?.toLocaleLowerCase().includes(billTerm)));
+      .some((value)=>value?.toLocaleLowerCase().includes(billTerm))));
   const orderFilters: {value:typeof orderFilter;title:string}[]=[
     {value:'all',title:'All'},...(supplier?[{value:'draft' as const,title:'Drafts'}]:[]),
     {value:'confirmed',title:'Confirmed'},{value:'invoiced',title:'Tax invoices'},
@@ -524,11 +539,15 @@ export function OrdersScreen({ navigation, route }: Props) {
           <Text key={bill.id} style={styles.muted}>{bill.document_kind === 'invoice' ? 'Invoice' : 'Order confirmation'} → {bill.recipient_name} · {new Date(bill.sent_at).toLocaleString('en-IN')}</Text>)}</> : null}
       </View> : null}
     </AppCard> : null}
-    {!supplier ? <AppCard style={styles.card}>
+    {!supplier ? <AppCard style={styles.card} onLayout={(event) => { billSectionY.current = event.nativeEvent.layout.y; }}>
       <SectionTitle>Bills received in app</SectionTitle>
-      <AppField label="Find bill by supplier or invoice number" value={billSearch} onChangeText={setBillSearch} />
+      {focusedDeliveryId ? <Row><Text style={styles.name}>New bill received</Text>
+        <AppButton title="Show all bills" variant="secondary" onPress={() => setFocusedDeliveryId(null)} /></Row> : null}
+      <AppField label="Find bill by supplier or invoice number" value={billSearch} onChangeText={(value) => {
+        setBillSearch(value); setFocusedDeliveryId(null);
+      }} />
       {!receivedBills.length ? <Text style={styles.muted}>No bills have been sent to your account yet.</Text>
-        : !visibleBills.length ? <Text style={styles.muted}>No bills match your search.</Text> : visibleBills.map((bill) =>
+        : !visibleBills.length ? <Text style={styles.muted}>This bill is not available yet. Refresh or show all bills.</Text> : visibleBills.map((bill) =>
         <View key={bill.id} style={styles.detailLine}>
           <Text style={styles.name}>{bill.document_kind === 'invoice' ? `Tax invoice ${bill.invoice_number ?? ''}` : 'Order confirmation'}</Text>
           <Text style={styles.muted}>From {bill.supplier_name} · Billed to {bill.billed_to_name}</Text>

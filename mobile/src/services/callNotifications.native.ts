@@ -11,6 +11,10 @@ export async function registerCallNotifications(token: string, onCall: (id: stri
     name: 'Call transcripts', importance: Notifications.AndroidImportance.HIGH,
     sound: 'default', enableVibrate: true
   });
+  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('bolovyapar-bills-v1', {
+    name: 'Bills received', importance: Notifications.AndroidImportance.HIGH,
+    sound: 'default', enableVibrate: true
+  });
   const permission = await Notifications.getPermissionsAsync();
   const status = permission.granted ? permission : await Notifications.requestPermissionsAsync();
   if (status.granted && Platform.OS === 'android') {
@@ -21,13 +25,17 @@ export async function registerCallNotifications(token: string, onCall: (id: stri
   }
   const subscription = Notifications.addNotificationResponseReceivedListener((event) => {
     const callId = event.notification.request.content.data?.call_id;
+    const deliveryId = event.notification.request.content.data?.delivery_id;
     const kind = event.notification.request.content.data?.kind;
-    if (typeof callId === 'string') onCall(callId, typeof kind === 'string' ? kind : 'incoming');
+    if (kind === 'bill_received' && typeof deliveryId === 'string') onCall(deliveryId, kind);
+    else if (typeof callId === 'string') onCall(callId, typeof kind === 'string' ? kind : 'incoming');
   });
   void Notifications.getLastNotificationResponseAsync().then((event) => {
     const callId = event?.notification.request.content.data?.call_id;
+    const deliveryId = event?.notification.request.content.data?.delivery_id;
     const kind = event?.notification.request.content.data?.kind;
-    if (typeof callId === 'string') onCall(callId, typeof kind === 'string' ? kind : 'incoming');
+    if (kind === 'bill_received' && typeof deliveryId === 'string') onCall(deliveryId, kind);
+    else if (typeof callId === 'string') onCall(callId, typeof kind === 'string' ? kind : 'incoming');
   });
   return () => subscription.remove();
 }

@@ -59,3 +59,26 @@ export async function notifyCall(userId: string, kind: 'incoming' | 'cancelled' 
     }));
   } catch (error) { logger.warn({ err: error, kind }, 'Could not send call notification'); }
 }
+
+export async function notifyBill(userId: string, deliveryId: string, orderId: string,
+  documentKind: 'invoice' | 'confirmation', supplierName: string) {
+  if (!pushConfigured() || !pool) return;
+  try {
+    const account = serviceAccount();
+    const devices = await pool.query<{ token: string }>('select token from public.call_push_tokens where user_id=$1', [userId]);
+    if (!devices.rows.length) return;
+    const accessToken = await firebaseAccessToken();
+    await Promise.all(devices.rows.map(async ({ token }) => {
+      const response = await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`, {
+        method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: { token,
+          notification: { title: documentKind === 'invoice' ? 'New tax invoice' : 'New order confirmation',
+            body: `From ${supplierName}. Tap to view the bill.` },
+          data: { kind: 'bill_received', delivery_id: deliveryId, order_id: orderId },
+          android: { priority: 'HIGH', notification: { channel_id: 'bolovyapar-bills-v1' } } } }),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!response.ok) logger.warn({ status: response.status, kind: 'bill_received' }, 'FCM bill notification failed');
+    }));
+  } catch (error) { logger.warn({ err: error, kind: 'bill_received' }, 'Could not send bill notification'); }
+}

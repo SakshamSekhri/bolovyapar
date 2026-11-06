@@ -6,6 +6,7 @@ import type { PoolClient } from 'pg';
 import { pool } from '../database/pool.js';
 import { logger } from '../config/logger.js';
 import { releaseCallAudioForOrder } from '../services/callDraftWorker.js';
+import { notifyBill } from '../services/callPush.js';
 import { calculateLine, financialYear, sumBill, type TaxMode } from '../services/billing.js';
 import { renderOrderPdf } from '../services/orderPdf.js';
 
@@ -432,8 +433,9 @@ commerceRouter.post('/orders/:id/deliveries', handler(async (request, response) 
     if (data.recipient_business_id !== order.retailer_business_id && !data.acknowledge_other_recipient) {
       throw new CommerceError(400, 'Acknowledge that this PDF names a different retailer before sending a copy');
     }
-    const linked = await client.query(`select 1 from public.retailer_links where supplier_business_id=$1
-      and retailer_business_id=$2 and status='active'`, [seller.id, data.recipient_business_id]);
+    const linked = await client.query(`select r.owner_id from public.retailer_links l
+      join public.businesses r on r.id=l.retailer_business_id where l.supplier_business_id=$1
+      and l.retailer_business_id=$2 and l.status='active'`, [seller.id, data.recipient_business_id]);
     if (!linked.rows[0]) throw new CommerceError(403, 'Choose an actively connected retailer');
     const inserted = await client.query(`insert into public.bill_deliveries(order_id,recipient_retailer_business_id,document_kind)
       values($1,$2,$3) on conflict(order_id,recipient_retailer_business_id,document_kind) do nothing returning id,sent_at`,
@@ -441,9 +443,14 @@ commerceRouter.post('/orders/:id/deliveries', handler(async (request, response) 
     const found = inserted.rows[0] ?? ensureRow((await client.query(`select id,sent_at from public.bill_deliveries
       where order_id=$1 and recipient_retailer_business_id=$2 and document_kind=$3`,
     [orderId, data.recipient_business_id, data.document_kind])).rows[0], 'Delivery');
-    return { ...found, already_sent: !inserted.rows[0] };
+    return { ...found, already_sent: !inserted.rows[0], recipient_owner_id: linked.rows[0].owner_id,
+      supplier_name: seller.name };
   });
-  response.status(delivery.already_sent ? 200 : 201).json({ delivery });
+  if (!delivery.already_sent) waitUntil(notifyBill(delivery.recipient_owner_id, delivery.id, orderId,
+    data.document_kind, delivery.supplier_name));
+  const { recipient_owner_id: _owner, supplier_name: _supplier, ...publicDelivery } = delivery;
+  void _owner; void _supplier;
+  response.status(delivery.already_sent ? 200 : 201).json({ delivery: publicDelivery });
 }));
 commerceRouter.get('/deliveries', handler(async (_request, response) => {
   const client = await ready().connect();
