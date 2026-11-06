@@ -272,7 +272,8 @@ export function CallsScreen({ route, navigation }: Props) {
       <Text style={styles.phoneName} numberOfLines={2} adjustsFontSizeToFit>
         {supplier ? selected.retailer_name : selected.supplier_name}</Text>
       <Text style={styles.phoneState}>{talking ? `${talking} is speaking` : audioState}</Text>
-      <Text style={styles.routeStatus}>Audio: {routeLabel(audioRoute.current)}</Text>
+      <Text style={styles.routeStatus}>{audio.current.supportsSpeaker
+        ? `Audio: ${routeLabel(audioRoute.current)}` : 'Use your device controls for audio output'}</Text>
       <ScrollView style={styles.phoneMiddle} contentContainerStyle={styles.phoneMiddleContent}>
         {error ? <Text accessibilityRole="alert" style={styles.liveError}>{error}</Text> : null}
         <View style={styles.phonePanel}>
@@ -313,7 +314,7 @@ export function CallsScreen({ route, navigation }: Props) {
           <View style={[styles.phoneControlCircle, muted && styles.phoneControlSelected]}><CallIcon kind="mic" active={muted} /></View>
           <Text style={styles.phoneControlLabel}>{muted ? 'Unmute' : 'Mute'}</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel="Use earpiece"
+        {audio.current.supportsSpeaker ? <><Pressable accessibilityRole="button" accessibilityLabel="Use earpiece"
           accessibilityState={{ selected: audioRoute.current === 'earpiece', disabled: routeBusy }}
           disabled={ending || routeBusy}
           style={({ pressed }) => [styles.phoneControl, pressed && styles.buttonPressed]}
@@ -339,7 +340,7 @@ export function CallsScreen({ route, navigation }: Props) {
           <View style={[styles.phoneControlCircle, speakerOn && styles.phoneControlSelected]}>
             <CallIcon kind="speaker" active={speakerOn} /></View>
           <Text style={styles.phoneControlLabel}>Speaker</Text>
-        </Pressable>
+        </Pressable></> : null}
         {audioRoute.available.includes('bluetooth') ? <Pressable accessibilityRole="button" accessibilityLabel="Use Bluetooth audio"
           accessibilityState={{ selected: bluetoothOn, disabled: routeBusy }} disabled={ending || routeBusy}
           style={({ pressed }) => [styles.phoneControl, pressed && styles.buttonPressed]}
