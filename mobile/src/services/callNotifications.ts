@@ -1,4 +1,4 @@
-export async function registerCallNotifications(_token: string, _onCall: (id: string) => void) {
+export async function registerCallNotifications(_token: string, _onCall: (id: string, kind: string) => void) {
   void _token; void _onCall;
   return () => {};
 }

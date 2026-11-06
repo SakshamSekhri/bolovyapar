@@ -6,10 +6,10 @@ Notifications.setNotificationHandler({ handleNotification: async () => ({
   shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: false
 }) });
 
-export async function registerCallNotifications(token: string, onCall: (id: string) => void) {
-  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('bolovyapar-calls-v4', {
-    name: 'BoloVyapar calls', importance: Notifications.AndroidImportance.MAX,
-    sound: 'call_ring.wav', enableVibrate: true, vibrationPattern: [0, 250, 200, 250]
+export async function registerCallNotifications(token: string, onCall: (id: string, kind: string) => void) {
+  if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('bolovyapar-drafts-v1', {
+    name: 'Call transcripts', importance: Notifications.AndroidImportance.HIGH,
+    sound: 'default', enableVibrate: true
   });
   const permission = await Notifications.getPermissionsAsync();
   const status = permission.granted ? permission : await Notifications.requestPermissionsAsync();
@@ -21,11 +21,13 @@ export async function registerCallNotifications(token: string, onCall: (id: stri
   }
   const subscription = Notifications.addNotificationResponseReceivedListener((event) => {
     const callId = event.notification.request.content.data?.call_id;
-    if (typeof callId === 'string') onCall(callId);
+    const kind = event.notification.request.content.data?.kind;
+    if (typeof callId === 'string') onCall(callId, typeof kind === 'string' ? kind : 'incoming');
   });
   void Notifications.getLastNotificationResponseAsync().then((event) => {
     const callId = event?.notification.request.content.data?.call_id;
-    if (typeof callId === 'string') onCall(callId);
+    const kind = event?.notification.request.content.data?.kind;
+    if (typeof callId === 'string') onCall(callId, typeof kind === 'string' ? kind : 'incoming');
   });
   return () => subscription.remove();
 }

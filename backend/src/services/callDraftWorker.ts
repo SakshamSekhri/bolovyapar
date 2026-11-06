@@ -148,7 +148,7 @@ async function tick(callId?: string) {
           extracted_order=$3,recording_error=null,audio_retained_until=now()+interval '24 hours',
           recording_egress_ids=$4 where id=$1`,
         [call.id, order.speech.transcript, { ...order, audio_retained: true }, egressIds]);
-        void notifyCall(call.supplier_user_id, 'draft_ready', call.id, 'Call order draft ready');
+        await notifyCall(call.supplier_user_id, 'draft_ready', call.id, 'Your call transcript is ready');
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Could not process call';
         logger.warn({ err: error, callId: call.id }, 'Call draft processing failed');

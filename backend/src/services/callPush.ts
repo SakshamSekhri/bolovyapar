@@ -50,9 +50,9 @@ export async function notifyCall(userId: string, kind: 'incoming' | 'cancelled' 
       const response = await fetch(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(account.project_id)}/messages:send`, {
         method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: { token,
-          ...(callSignal ? {} : { notification: { title, body: 'Review the extracted order before saving it' } }),
+          ...(callSignal ? {} : { notification: { title, body: 'Tap to review the order draft.' } }),
           data: { kind, call_id: callId, caller_name: kind === 'incoming' ? title.replace(/^Call from /, '') : '' },
-          android: { priority: 'HIGH', ...(callSignal ? {} : { notification: { channel_id: 'bolovyapar-calls-v4' } }) } } }),
+          android: { priority: 'HIGH', ...(callSignal ? {} : { notification: { channel_id: 'bolovyapar-drafts-v1' } }) } } }),
         signal: AbortSignal.timeout(10000)
       });
       if (!response.ok) logger.warn({ status: response.status, kind }, 'FCM call notification failed');

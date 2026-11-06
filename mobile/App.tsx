@@ -66,10 +66,12 @@ function AppNavigator() {
     if (!session || !account?.business) return;
     let active = true;
     let removeNotifications: (() => void) | undefined;
-    const openCall = (callId: string) => {
+    const openCall = (callId: string, kind = 'incoming') => {
       if (!active || !navigationRef.isReady()) return;
       lastIncomingCall.current = callId;
-      navigationRef.navigate('Calls', { callId });
+      if (kind === 'draft_ready' && account.business?.kind === 'supplier')
+        navigationRef.navigate('VoiceOrder', { callId });
+      else navigationRef.navigate('Calls', { callId });
     };
     void registerCallNotifications(session.access_token, openCall).then((cleanup) => {
       if (active) removeNotifications = cleanup; else cleanup();
