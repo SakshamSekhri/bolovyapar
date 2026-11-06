@@ -10,6 +10,7 @@ import { useAuth } from '../auth/AuthProvider';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
 import { AppField } from '../components/AppField';
+import { AppIcon } from '../components/AppIcon';
 import { Screen } from '../components/Screen';
 import { StatusPill } from '../components/StatusPill';
 import { accountApi, type RetailerLink } from '../services/accountApi';
@@ -19,7 +20,7 @@ import { businessStore, type PendingOperation } from '../services/businessStore'
 import { dispatchOperation, flushBusinessQueue, paymentOperation, submitOrQueue } from '../services/businessSync';
 import { operationsApi, type DispatchEvent, type DispatchStatus, type LedgerRow, type Payment } from '../services/operationsApi';
 import { orderAppLink } from '../services/orderLinks';
-import { colors, spacing } from '../theme/tokens';
+import { colors, spacing, type } from '../theme/tokens';
 import { Choice, Notice, Row, SectionTitle, decimal, displayQuantity, displayUnit, parseDecimal, rupees } from './CommerceCommon';
 
 type LineForm = { source: 'catalog' | 'one_off'; product_unit_id: string; product_name: string; unit_name: string;
@@ -371,9 +372,13 @@ export function OrdersScreen({ navigation, route }: Props) {
     {value:'outstanding',title:'Balance due'}];
 
   return <Screen scrollViewRef={scrollViewRef}>
-    <View style={styles.header}><SectionTitle>{supplier ? 'Orders and billing' : 'Bills and order history'}</SectionTitle>
-      <Row>{supplier ? <AppButton title="Create order" onPress={openNew} /> : null}
-        <AppButton title="Refresh" variant="secondary" disabled={loading} onPress={() => void load()} /></Row></View>
+    <View style={styles.header}><View style={styles.headerCopy}>
+      <Text style={styles.eyebrow}>{supplier ? 'ORDERS & BILLING' : 'RETAILER BILL INBOX'}</Text>
+      <Text style={styles.pageTitle}>{supplier ? 'Orders made simple' : 'Your bills, all together'}</Text>
+      <Text style={styles.muted}>{supplier ? 'Review drafts, confirm orders and send bills from one place.' :
+        'Find every confirmation and tax invoice shared by your suppliers.'}</Text></View>
+      <Row>{supplier ? <AppButton title="Create order" icon="plus" onPress={openNew} /> : null}
+        <AppButton title="Refresh" icon="clock" variant="secondary" disabled={loading} onPress={() => void load()} /></Row></View>
     <Notice error={error} message={message} />
     {offline ? <Text style={styles.warning}>Offline or sync unavailable · saved records may be out of date</Text> : null}
     {supplier && pendingOps.length ? <AppCard style={styles.card}>
@@ -540,6 +545,13 @@ export function OrdersScreen({ navigation, route }: Props) {
       </View> : null}
     </AppCard> : null}
     {!supplier ? <AppCard style={styles.card} onLayout={(event) => { billSectionY.current = event.nativeEvent.layout.y; }}>
+      {receivedBills[0] ? <View style={styles.billHero}>
+        <View style={styles.billHeroCopy}><Text style={styles.eyebrow}>NEW BILL</Text>
+          <Text style={styles.billHeroTitle}>{receivedBills[0].document_kind === 'invoice' ? 'A tax invoice has arrived' : 'An order confirmation has arrived'}</Text>
+          <Text style={styles.muted}>From {receivedBills[0].supplier_name} · Tap to open the PDF.</Text></View>
+        <Pressable accessibilityRole="button" accessibilityLabel="Open latest bill" onPress={() => void openReceivedBill(receivedBills[0]!, false)}
+          style={styles.billHeroButton}><AppIcon name="arrow" color={colors.primaryDark} size={20} /></Pressable>
+      </View> : null}
       <SectionTitle>Bills received in app</SectionTitle>
       {focusedDeliveryId ? <Row><Text style={styles.name}>New bill received</Text>
         <AppButton title="Show all bills" variant="secondary" onPress={() => setFocusedDeliveryId(null)} /></Row> : null}
@@ -548,12 +560,14 @@ export function OrdersScreen({ navigation, route }: Props) {
       }} />
       {!receivedBills.length ? <Text style={styles.muted}>No bills have been sent to your account yet.</Text>
         : !visibleBills.length ? <Text style={styles.muted}>This bill is not available yet. Refresh or show all bills.</Text> : visibleBills.map((bill) =>
-        <View key={bill.id} style={styles.detailLine}>
-          <Text style={styles.name}>{bill.document_kind === 'invoice' ? `Tax invoice ${bill.invoice_number ?? ''}` : 'Order confirmation'}</Text>
-          <Text style={styles.muted}>From {bill.supplier_name} · Billed to {bill.billed_to_name}</Text>
-          <Text style={styles.muted}>{rupees(bill.total_paise)} · Sent {new Date(bill.sent_at).toLocaleString('en-IN')}</Text>
-          <Row><AppButton title="Download PDF" variant="secondary" disabled={busy} onPress={() => void openReceivedBill(bill, false)} />
-            <AppButton title="Share PDF" variant="secondary" disabled={busy} onPress={() => void openReceivedBill(bill, true)} /></Row>
+        <View key={bill.id} style={styles.billRow}>
+          <View style={styles.billIcon}><AppIcon name="receipt" color={colors.primary} size={21} /></View>
+          <View style={styles.billInfo}><Text style={styles.name}>{bill.document_kind === 'invoice' ? `Tax invoice ${bill.invoice_number ?? ''}` : 'Order confirmation'}</Text>
+            <Text style={styles.muted}>From {bill.supplier_name} · Billed to {bill.billed_to_name}</Text>
+            <Text style={styles.muted}>Sent {new Date(bill.sent_at).toLocaleString('en-IN')}</Text></View>
+          <Text style={styles.billAmount}>{rupees(bill.total_paise)}</Text>
+          <View style={styles.billActions}><AppButton title="Download PDF" icon="download" variant="secondary" disabled={busy} onPress={() => void openReceivedBill(bill, false)} />
+            <AppButton title="Share PDF" icon="send" variant="secondary" disabled={busy} onPress={() => void openReceivedBill(bill, true)} /></View>
         </View>)}</AppCard> : null}
     <AppCard style={styles.card}>
       <SectionTitle>{supplier?'Order and invoice history':'Order history'}</SectionTitle>
@@ -565,11 +579,13 @@ export function OrdersScreen({ navigation, route }: Props) {
       {loading ? <ActivityIndicator color={colors.primary} /> : !orders.length ? <Text style={styles.muted}>No orders yet.</Text>
         : !visibleOrders.length ? <Text style={styles.muted}>No orders match these filters.</Text> :
       <View style={styles.choices}>{visibleOrders.map((order) => <AppCard key={order.id} style={styles.order}>
-        <Text style={styles.name}>{order.invoice_number ?? `Order ${order.id.slice(0, 8)}`}</Text>
-        <Text style={styles.muted}>{supplier ? order.retailer_name : order.supplier_name} · {new Date(order.created_at).toLocaleDateString('en-IN')}</Text>
-        <Row><StatusPill status={order.status} /><StatusPill status={order.payment_status} /></Row>
-        <Text style={styles.muted}>Total {rupees(order.total_paise)} · Due {rupees(order.total_paise-order.paid_paise)}</Text>
-        <AppButton title="Open order" variant="secondary" onPress={() => void show(order.id)} />
+        <View style={styles.orderTop}><View style={styles.orderAvatar}><AppIcon name="orders" size={20} color={colors.primary} /></View>
+          <View style={styles.orderInfo}><Text style={styles.name}>{order.invoice_number ?? `Order ${order.id.slice(0, 8)}`}</Text>
+            <Text style={styles.muted}>{supplier ? order.retailer_name : order.supplier_name} · {new Date(order.created_at).toLocaleDateString('en-IN')}</Text></View>
+          <Text style={styles.billAmount}>{rupees(order.total_paise)}</Text></View>
+        <Row><StatusPill status={order.status} /><StatusPill status={order.payment_status} />
+          <Text style={styles.muted}>Due {rupees(order.total_paise-order.paid_paise)}</Text></Row>
+        <AppButton title="Open order" icon="arrow" variant="secondary" onPress={() => void show(order.id)} />
       </AppCard>)}</View>}
     </AppCard>
     <Modal visible={Boolean(shareDocument)} transparent animationType="fade" onRequestClose={() => setShareDocument(null)}>
@@ -595,8 +611,29 @@ export function OrdersScreen({ navigation, route }: Props) {
 
 const styles = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.md },
+  headerCopy: { flex: 1, minWidth: 250, gap: spacing.xs },
+  eyebrow: { color: colors.primary, fontSize: type.caption, fontWeight: '900', letterSpacing: 1.4 },
+  pageTitle: { color: colors.ink, fontSize: type.title, fontWeight: '800', letterSpacing: -0.6 },
   card: { gap: spacing.lg }, choices: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
-  label: { color: colors.ink, fontWeight: '700' }, muted: { color: colors.muted }, name: { color: colors.ink, fontSize: 17, fontWeight: '700' },
+  label: { color: colors.ink, fontWeight: '700' }, muted: { color: colors.muted, fontSize: type.label, lineHeight: 19 },
+  name: { color: colors.ink, fontSize: type.body, fontWeight: '800' },
+  billHero: { backgroundColor: '#E6F4E5', borderColor: '#CEE4D1', borderWidth: 1, borderRadius: 16,
+    padding: spacing.lg, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  billHeroCopy: { flex: 1, gap: spacing.xs },
+  billHeroTitle: { color: colors.ink, fontSize: type.body + 2, fontWeight: '800' },
+  billHeroButton: { width: 42, height: 42, borderRadius: 12, backgroundColor: colors.accent,
+    alignItems: 'center', justifyContent: 'center' },
+  billRow: { borderWidth: 1, borderColor: colors.border, borderRadius: 14, padding: spacing.md,
+    flexDirection: 'row', alignItems: 'flex-start', flexWrap: 'wrap', gap: spacing.md, backgroundColor: colors.surface },
+  billIcon: { width: 42, height: 42, borderRadius: 12, backgroundColor: colors.primarySoft,
+    alignItems: 'center', justifyContent: 'center' },
+  billInfo: { flex: 1, minWidth: 140, gap: spacing.xs },
+  billAmount: { color: colors.ink, fontSize: type.body, fontWeight: '800' },
+  billActions: { width: '100%', flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  orderTop: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  orderAvatar: { width: 39, height: 39, borderRadius: 12, backgroundColor: colors.primarySoft,
+    alignItems: 'center', justifyContent: 'center' },
+  orderInfo: { flex: 1, minWidth: 110, gap: spacing.xs },
   field: { flexGrow: 1, flexBasis: 180, minWidth: 0 },
   line: { borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: spacing.md, gap: spacing.md },
   detailLine: { borderTopWidth: 1, borderColor: colors.border, paddingTop: spacing.md, gap: spacing.xs },

@@ -6,5 +6,7 @@ export function AppCard({ children, style, ...props }: ViewProps) {
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, padding: spacing.xl }
+  card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.border,
+    padding: spacing.xl, shadowColor: '#133027', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.04,
+    shadowRadius: 24, elevation: 1 }
 });

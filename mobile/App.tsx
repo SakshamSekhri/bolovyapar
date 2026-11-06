@@ -3,10 +3,11 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
 import * as Linking from 'expo-linking';
-import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AuthProvider, useAuth } from './src/auth/AuthProvider';
 import { AppButton } from './src/components/AppButton';
+import { WorkspaceBottomNav, WorkspaceHeader, WorkspaceSidebar, type WorkspaceSection } from './src/components/WorkspaceChrome';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { ConnectionScreen } from './src/screens/ConnectionScreen';
 import { RetailerDashboardScreen, SupplierDashboardScreen } from './src/screens/DashboardScreen';
@@ -53,6 +54,8 @@ export default function App() {
 
 function AppNavigator() {
   const { session, account, loading, error, recoveryMode, refreshAccount } = useAuth();
+  const { width } = useWindowDimensions();
+  const [currentRoute, setCurrentRoute] = useState<keyof RootStackParams>('SupplierDashboard');
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
   const [pendingDeliveryId, setPendingDeliveryId] = useState<string | null>(null);
   const [pendingCallAction, setPendingCallAction] = useState<{ id: string; action: 'accept' | 'decline'; caller: string; recording: boolean; captions: boolean } | null>(null);
@@ -190,11 +193,45 @@ function AppNavigator() {
   </View>;
   if (session && error) return <View style={styles.center}><Text accessibilityRole="alert" style={styles.error}>{error}</Text><View style={styles.actions}><AppButton title="Retry" onPress={refreshAccount} /><AppButton title="Sign out" variant="secondary" onPress={() => void signOut()} /></View></View>;
 
-  return <NavigationContainer ref={navigationRef} onReady={() => setNavigationEpoch((epoch) => epoch + 1)}>
+  const kind = account?.business?.kind;
+  const wide = width >= 900;
+  const showChrome = Boolean(session && kind && currentRoute !== 'Calls' && !recoveryMode);
+  const activeSection: WorkspaceSection = currentRoute === 'VoiceOrder' ? 'voice' :
+    currentRoute === 'Orders' ? 'orders' : currentRoute === 'Contacts' ? 'retailers' :
+    currentRoute === 'Products' ? 'products' : currentRoute === 'Settings' ? 'settings' :
+    currentRoute === 'Calls' ? 'calls' : 'home';
+  const navigateWorkspace = (section: WorkspaceSection) => {
+    if (!navigationRef.isReady()) return;
+    if (section === 'home') navigationRef.navigate(kind === 'retailer' ? 'RetailerDashboard' : 'SupplierDashboard');
+    else if (section === 'voice' && kind === 'supplier') navigationRef.navigate('VoiceOrder');
+    else if (section === 'orders') navigationRef.navigate('Orders');
+    else if (section === 'calls') navigationRef.navigate('Calls');
+    else if (section === 'retailers' && kind === 'supplier') navigationRef.navigate('Contacts');
+    else if (section === 'products' && kind === 'supplier') navigationRef.navigate('Products');
+    else if (section === 'settings') navigationRef.navigate('Settings');
+  };
+
+  return <NavigationContainer ref={navigationRef} onReady={() => {
+    setNavigationEpoch((epoch) => epoch + 1);
+    const route = navigationRef.getCurrentRoute()?.name;
+    if (route) setCurrentRoute(route);
+  }} onStateChange={() => {
+    const route = navigationRef.getCurrentRoute()?.name;
+    if (route) setCurrentRoute(route);
+  }}>
     <StatusBar style="dark" />
-    <Stack.Navigator initialRouteName={readyCall ? 'Calls' : undefined} screenOptions={{
+    <View style={styles.workspaceShell}>
+      <View style={showChrome && wide && kind ? styles.sidebarSlot : styles.sidebarHidden}>
+        {showChrome && wide && kind ? <WorkspaceSidebar kind={kind} name={account?.business?.name ?? 'BoloVyapar'}
+          active={activeSection} onNavigate={navigateWorkspace} /> : null}
+      </View>
+      <View style={styles.workspaceMain}>
+        {showChrome && kind ? <WorkspaceHeader kind={kind} name={account?.business?.name ?? 'BoloVyapar'}
+          active={activeSection} onNavigate={navigateWorkspace} /> : null}
+    <Stack.Navigator key="workspace-stack" initialRouteName={readyCall ? 'Calls' : undefined} screenOptions={{
       headerStyle: { backgroundColor: colors.background }, headerTintColor: colors.ink,
-      headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: colors.background }
+      headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: colors.background },
+      headerShown: !showChrome
     }}>
       {!session ? <Stack.Screen name="Auth" component={AuthScreen} options={{ headerShown: false }} />
         : !account?.business ? <Stack.Screen name="Onboarding" component={OnboardingScreen} options={{ headerShown: false }} />
@@ -215,17 +252,25 @@ function AppNavigator() {
               <Stack.Screen name="Calls" component={CallsScreen} initialParams={readyCall ? { callId: readyCall.id, autoJoin: readyCall.autoJoin, initialCall: readyCall.call, join: readyCall.join } : undefined} options={{ title: 'Supplier calls' }} />
             </>}
     </Stack.Navigator>
+        {showChrome && !wide && kind ? <WorkspaceBottomNav kind={kind} name={account?.business?.name ?? 'BoloVyapar'}
+          active={activeSection} onNavigate={navigateWorkspace} /> : null}
+      </View>
+    </View>
   </NavigationContainer>;
 }
 
 const styles = StyleSheet.create({
+  workspaceShell: { flex: 1, flexDirection: 'row', backgroundColor: colors.background },
+  workspaceMain: { flex: 1, minWidth: 0 },
+  sidebarSlot: { width: 252 },
+  sidebarHidden: { width: 0, overflow: 'hidden' },
   center: { flex: 1, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center', gap: spacing.lg, padding: spacing.xl },
   status: { color: colors.muted },
   error: { color: colors.error, textAlign: 'center' },
   actions: { width: '100%', maxWidth: 280, gap: spacing.md },
-  callTransition: { flex: 1, backgroundColor: '#171021', alignItems: 'center', justifyContent: 'center', gap: spacing.xl,
+  callTransition: { flex: 1, backgroundColor: '#092D2A', alignItems: 'center', justifyContent: 'center', gap: spacing.xl,
     padding: spacing.xl },
-  callEyebrow: { color: '#D2C9DB', fontSize: 15, fontWeight: '700', letterSpacing: 2 },
+  callEyebrow: { color: '#D6EFE8', fontSize: 15, fontWeight: '700', letterSpacing: 2 },
   callName: { color: '#FFFFFF', fontSize: 32, fontWeight: '800', textAlign: 'center' },
   callStatus: { color: '#FFFFFF', fontSize: 18 }
 });

@@ -10,11 +10,12 @@ import { useAuth } from '../auth/AuthProvider';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
 import { AppField } from '../components/AppField';
+import { AppIcon } from '../components/AppIcon';
 import { Screen } from '../components/Screen';
 import { commerceApi, type Contact, type OrderInput, type Product, type VoiceResult } from '../services/commerceApi';
 import { callsApi } from '../services/callsApi';
 import { prepareVoiceAudio } from '../services/prepareVoiceAudio';
-import { colors, spacing, type } from '../theme/tokens';
+import { colors, radius, spacing, type } from '../theme/tokens';
 import { Choice, Notice, Row, SectionTitle, decimal, displayQuantity, displayUnit, parseDecimal, rupees } from './CommerceCommon';
 
 type Props = NativeStackScreenProps<RootStackParams, 'VoiceOrder'>;
@@ -660,17 +661,25 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   }
 
   return <Screen>
-    <Text style={styles.title}>Voice to order</Text>
-    <Text style={styles.body}>Record up to 2 minutes. Pause when needed; every 30 seconds the recorder pauses so you can continue or finish. Review every field before saving.</Text>
+    <View style={styles.pageHead}><Text style={styles.eyebrow}>VOICE WORKFLOW</Text>
+      <Text style={styles.title}>Voice to order</Text>
+      <Text style={styles.hint}>Capture a conversation, check the details, then create a bill.</Text></View>
+    <View style={styles.steps}><View style={styles.stepDone}><Text style={styles.stepDoneText}>✓  Capture</Text></View>
+      <View style={styles.stepLine} /><View style={styles.stepCurrent}><Text style={styles.stepCurrentText}>2  Review</Text></View>
+      <View style={styles.stepLine} /><Text style={styles.stepFuture}>3  Confirm</Text></View>
     <AppCard style={styles.card}>
-      <SectionTitle>Audio sample</SectionTitle>
+      <SectionTitle>Audio recording</SectionTitle>
+      <Text style={styles.hint}>Speak normally in Hindi, English or Hinglish.</Text>
+      <View style={styles.recordPanel}><View style={styles.recordIcon}><AppIcon name="mic" size={26} color={colors.primary} /></View>
+        <View style={styles.recordCopy}><Text style={styles.name}>{recording ? paused ? 'Recording paused' : 'Listening to your order' : 'Ready to record'}</Text>
+          <Text style={styles.hint}>Up to 2 minutes · pause and continue as needed</Text></View></View>
       <Row>
-        {!recording ? <AppButton title="Record voice" onPress={() => void startRecording()} disabled={busy} /> : <>
-          <AppButton title={paused ? 'Continue recording' : 'Pause recording'}
+        {!recording ? <AppButton title="Record voice" icon="mic" onPress={() => void startRecording()} disabled={busy} /> : <>
+          <AppButton title={paused ? 'Continue recording' : 'Pause recording'} icon={paused ? 'mic' : 'clock'}
             onPress={() => paused ? continueRecording() : pauseRecording()} disabled={busy} />
           <AppButton title="Finish recording" variant="secondary" onPress={() => void stopRecording()} disabled={busy} />
         </>}
-        <AppButton title="Upload audio" variant="secondary" onPress={() => void pickAudio()} disabled={busy || recording} />
+        <AppButton title="Upload audio" icon="plus" variant="secondary" onPress={() => void pickAudio()} disabled={busy || recording} />
       </Row>
       {recording ? <Text style={styles.warning}>{paused ? 'Paused' : 'Recording'} · {Math.floor(recordedSeconds / 60)}:{String(recordedSeconds % 60).padStart(2, '0')} / 2:00</Text> : null}
       {recording && !paused ? <View style={styles.meterCard} accessibilityRole="progressbar"
@@ -690,7 +699,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         onPress={() => setCompareBoth((value) => !value)} style={styles.consent}>
         <Text style={styles.body}>{compareBoth ? '☑' : '☐'} Compare Whisper and Sarvam for this order (slower). Clear orders use Whisper first; unclear items and missing prices get a second check automatically.</Text>
       </Pressable>
-      <AppButton title={busy ? 'Processing…' : 'Transcribe and extract'} onPress={() => void processSample()} disabled={!sample || !consent || busy || loading || recording} />
+      <AppButton title={busy ? 'Processing…' : 'Transcribe and extract'} icon="spark" onPress={() => void processSample()} disabled={!sample || !consent || busy || loading || recording} />
       {busy ? <ActivityIndicator color={colors.primary} /> : null}
     </AppCard>
     {result ? <>
@@ -705,8 +714,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         </> : <Text style={styles.hint}>Call audio is no longer available. The transcript remains for review.</Text>}
       </AppCard> : null}
       <AppCard style={styles.card}>
-        <SectionTitle>Transcript used for this order</SectionTitle>
-        <Text selectable style={styles.body}>{result.speech.transcript}</Text>
+        <SectionTitle>What we heard</SectionTitle>
+        <Text style={styles.hint}>Read this against what was actually said.</Text>
+        <View style={styles.transcriptBox}><Text selectable style={styles.body}>{result.speech.transcript}</Text></View>
         <Text style={styles.hint}>Detected language: {result.speech.language_code ?? 'unknown'}. Compare every extracted value with this transcript.</Text>
         {result.alternative_speech && result.alternative_speech.transcript !== result.speech.transcript ? <>
           <Text style={styles.name}>Other transcription</Text>
@@ -720,7 +730,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         </> : null}
       </AppCard>
       <AppCard style={styles.card}>
-        <SectionTitle>Retailer and supply</SectionTitle>
+        <SectionTitle>Review this order</SectionTitle>
+        <Text style={styles.hint}>Select the retailer and check every item before confirming.</Text>
         {result.matched.retailer_issues.map((issue) => <Text key={issue} style={styles.warning}>{issue}</Text>)}
         {result.extraction.retailer_name ? <Text style={styles.body}>Spoken retailer: {result.extraction.retailer_name}</Text> : null}
         <AppField label="Find retailer" value={retailerSearch} onChangeText={(value) => {
@@ -906,19 +917,21 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           </Pressable>
         </AppCard>;
       })}
-      <AppButton title="Add item" variant="secondary" onPress={() => setLines((current) => [...current, blankLine(nextKey.current++)])} />
+      <AppButton title="Add item" icon="plus" variant="secondary" onPress={() => setLines((current) => [...current, blankLine(nextKey.current++)])} />
       <AppCard style={styles.card}>
         <SectionTitle>Bill preview</SectionTitle>
-        {currentQuote ? <><Text style={styles.body}>Subtotal: {rupees(currentQuote.subtotal_paise)}</Text><Text style={styles.body}>Discount: {rupees(currentQuote.discount_paise)}</Text>
-          <Text style={styles.body}>After discount: {rupees(currentQuote.taxable_paise)}</Text>
-          <Text style={styles.body}>CGST: {rupees(currentQuote.cgst_paise)} · SGST: {rupees(currentQuote.sgst_paise)} · IGST: {rupees(currentQuote.igst_paise)}</Text>
-          <Text style={styles.body}>Tax: {rupees(currentQuote.cgst_paise + currentQuote.sgst_paise + currentQuote.igst_paise)} ({currentQuote.tax_mode})</Text>
-          <Text style={styles.total}>Total: {rupees(currentQuote.total_paise)}</Text></> : <Text style={styles.hint}>Complete the fields to calculate the bill.</Text>}
+        {currentQuote ? <><View style={styles.summaryLine}><Text style={styles.hint}>Items subtotal</Text><Text style={styles.name}>{rupees(currentQuote.subtotal_paise)}</Text></View>
+          <View style={styles.summaryLine}><Text style={styles.hint}>Discount</Text><Text style={styles.name}>−{rupees(currentQuote.discount_paise)}</Text></View>
+          <View style={styles.summaryLine}><Text style={styles.hint}>After discount</Text><Text style={styles.name}>{rupees(currentQuote.taxable_paise)}</Text></View>
+          <View style={styles.summaryLine}><Text style={styles.hint}>GST ({currentQuote.tax_mode})</Text><Text style={styles.name}>+{rupees(currentQuote.cgst_paise + currentQuote.sgst_paise + currentQuote.igst_paise)}</Text></View>
+          <View style={styles.summaryTotal}><Text style={styles.name}>Order total</Text><Text style={styles.total}>{rupees(currentQuote.total_paise)}</Text></View>
+          <Text style={styles.hint}>CGST {rupees(currentQuote.cgst_paise)} · SGST {rupees(currentQuote.sgst_paise)} · IGST {rupees(currentQuote.igst_paise)}</Text>
+        </> : <Text style={styles.hint}>Complete the fields to calculate the bill.</Text>}
         {quoteError ? <><Text style={styles.warning}>{quoteError}</Text>
           <AppButton title="Retry bill total" variant="secondary" onPress={() => setQuoteRetry((value) => value + 1)} /></> : null}
         <Text style={styles.hint}>The server recalculates tax and total after edits. A complete quote can be saved as a draft. To confirm, also check the retailer and every item.</Text>
-        <Row><AppButton title="Save draft" variant="secondary" disabled={busy} onPress={() => void save(false)} />
-          <AppButton title="Confirm order" disabled={busy} onPress={() => void save(true)} /></Row>
+        <Row><AppButton title="Save draft" icon="orders" variant="secondary" disabled={busy} onPress={() => void save(false)} />
+          <AppButton title="Confirm order" icon="check" disabled={busy} onPress={() => void save(true)} /></Row>
       </AppCard>
     </> : null}
     <Notice error={error} message={notice} />
@@ -926,7 +939,27 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
 }
 
 const styles = StyleSheet.create({
-  title: { color: colors.ink, fontSize: type.title, fontWeight: '800' },
+  pageHead: { gap: spacing.xs },
+  eyebrow: { color: colors.primary, fontSize: type.caption, fontWeight: '900', letterSpacing: 1.4 },
+  title: { color: colors.ink, fontSize: type.title, fontWeight: '800', letterSpacing: -0.6 },
+  steps: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flexWrap: 'wrap' },
+  stepDone: { backgroundColor: colors.primarySoft, borderRadius: 18, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  stepDoneText: { color: colors.primaryDark, fontSize: type.caption, fontWeight: '800' },
+  stepCurrent: { backgroundColor: colors.primary, borderRadius: 18, paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  stepCurrentText: { color: colors.surface, fontSize: type.caption, fontWeight: '800' },
+  stepFuture: { color: colors.muted, fontSize: type.caption, fontWeight: '800' },
+  stepLine: { width: 17, height: 1, backgroundColor: colors.border },
+  recordPanel: { borderWidth: 1, borderStyle: 'dashed', borderColor: '#B7D7C1', backgroundColor: '#F7FBF7',
+    borderRadius: radius.md, padding: spacing.lg, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  recordIcon: { width: 52, height: 52, borderRadius: radius.md, backgroundColor: colors.primarySoft,
+    alignItems: 'center', justifyContent: 'center' },
+  recordCopy: { flex: 1, gap: spacing.xs },
+  transcriptBox: { backgroundColor: '#F4FAF4', borderLeftWidth: 3, borderLeftColor: '#8AC69C',
+    borderRadius: radius.sm, padding: spacing.lg },
+  summaryLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm,
+    paddingVertical: spacing.xs },
+  summaryTotal: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm,
+    borderTopWidth: 1, borderTopColor: colors.border, paddingTop: spacing.md, marginTop: spacing.xs },
   body: { color: colors.ink, fontSize: type.body, lineHeight: 24 },
   hint: { color: colors.muted, fontSize: type.caption, lineHeight: 20 },
   warning: { color: colors.error, fontSize: type.label, lineHeight: 20 },
@@ -937,11 +970,12 @@ const styles = StyleSheet.create({
   disabledReview: { opacity: 0.55 },
   oneOffPrompt: { backgroundColor: colors.primarySoft, borderRadius: 10, padding: spacing.md, gap: spacing.sm },
   aliasPrompt: { backgroundColor: colors.primarySoft, borderRadius: 10, padding: spacing.md, gap: spacing.sm },
-  meterCard: { gap: spacing.sm, padding: spacing.md, borderColor: colors.border, borderWidth: 1, borderRadius: 10 },
+  meterCard: { gap: spacing.sm, padding: spacing.md, borderColor: colors.border, borderWidth: 1, borderRadius: radius.sm,
+    backgroundColor: '#F7FBF7' },
   meterBars: { height: 42, flexDirection: 'row', alignItems: 'flex-end', gap: 3 },
   meterBar: { flex: 1, maxWidth: 12, borderRadius: 3 },
-  calculation: { backgroundColor: colors.primarySoft, borderRadius: 10, padding: spacing.md, gap: spacing.xs },
+  calculation: { backgroundColor: colors.primarySoft, borderRadius: radius.sm, padding: spacing.md, gap: spacing.xs },
   name: { color: colors.ink, fontSize: type.body, fontWeight: '700' },
   lineTotal: { color: colors.primaryDark, fontSize: type.body, fontWeight: '800' },
-  total: { color: colors.ink, fontSize: type.heading, fontWeight: '800' }
+  total: { color: colors.primaryDark, fontSize: type.heading + 2, fontWeight: '800' }
 });

@@ -519,8 +519,8 @@ export function CallsScreen({ route, navigation }: Props) {
 function CallBackdrop() {
   return <Svg width="100%" height="100%" style={StyleSheet.absoluteFill}>
     <Defs><LinearGradient id="callBackground" x1="0" y1="0" x2="0" y2="1">
-      <Stop offset="0" stopColor="#161425" /><Stop offset="0.58" stopColor="#35344E" />
-      <Stop offset="1" stopColor="#646B85" />
+      <Stop offset="0" stopColor="#092D2A" /><Stop offset="0.58" stopColor="#0A5A51" />
+      <Stop offset="1" stopColor="#16796B" />
     </LinearGradient></Defs>
     <Rect width="100%" height="100%" fill="url(#callBackground)" />
   </Svg>;
@@ -558,7 +558,7 @@ function ConsentOption({ label, checked, disabled, onPress }: {
 }
 
 function CallIcon({ kind, active = false }: { kind: 'mic' | 'earpiece' | 'speaker' | 'bluetooth' | 'end'; active?: boolean }) {
-  const stroke = active ? '#241C34' : '#FFFFFF';
+  const stroke = active ? '#0D302B' : '#FFFFFF';
   if (kind === 'end') return <Svg width={34} height={34} viewBox="0 0 32 32">
     <Path d="M4 20c7-6 17-6 24 0l-3 6-5-2v-4a17 17 0 0 0-8 0v4l-5 2z"
       fill="#FFFFFF" stroke="#FFFFFF" strokeLinejoin="round" />
@@ -577,30 +577,31 @@ function CallIcon({ kind, active = false }: { kind: 'mic' | 'earpiece' | 'speake
 }
 
 const styles = StyleSheet.create({
-  fullCall: { flex: 1, backgroundColor: '#171021' },
+  fullCall: { flex: 1, backgroundColor: '#092D2A' },
   phoneLayout: { flex: 1, alignSelf: 'center', width: '100%', maxWidth: 540,
     paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.md },
-  phoneEyebrow: { color: '#E3DCEB', fontSize: type.label, fontWeight: '700', letterSpacing: 1.2, textAlign: 'center' },
-  callAvatar: { width: 106, height: 106, borderRadius: 53, backgroundColor: 'rgba(236, 229, 248, 0.18)',
-    borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.32)', alignItems: 'center', justifyContent: 'center' },
+  phoneEyebrow: { color: '#D6EFE8', fontSize: type.label, fontWeight: '700', letterSpacing: 1.2, textAlign: 'center' },
+  callAvatar: { width: 106, height: 106, borderRadius: 53, backgroundColor: 'rgba(221, 237, 116, 0.20)',
+    borderWidth: 1, borderColor: 'rgba(221, 237, 116, 0.48)', alignItems: 'center', justifyContent: 'center' },
   callAvatarSmall: { width: 66, height: 66, borderRadius: 33, alignSelf: 'center', marginTop: spacing.lg,
-    backgroundColor: 'rgba(236, 229, 248, 0.18)', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.28)',
+    backgroundColor: 'rgba(221, 237, 116, 0.20)', borderWidth: 1, borderColor: 'rgba(221, 237, 116, 0.48)',
     alignItems: 'center', justifyContent: 'center' },
   callAvatarText: { color: '#FFFFFF', fontSize: 30, fontWeight: '700' },
   outgoingCenter: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md },
-  outgoingHint: { color: '#D9D8E6', fontSize: type.body, textAlign: 'center' },
+  outgoingHint: { color: '#D6EFE8', fontSize: type.body, textAlign: 'center' },
   phoneName: { color: '#FFFFFF', fontSize: 30, fontWeight: '700', textAlign: 'center', marginTop: spacing.md },
-  phoneState: { color: '#E5E0EB', fontSize: type.body, textAlign: 'center', marginTop: spacing.xs },
-  routeStatus: { color: '#F0E9F5', fontSize: type.label, fontWeight: '600', textAlign: 'center', marginTop: spacing.sm },
+  phoneState: { color: '#D6EFE8', fontSize: type.body, textAlign: 'center', marginTop: spacing.xs },
+  routeStatus: { color: '#DDED74', fontSize: type.label, fontWeight: '600', textAlign: 'center', marginTop: spacing.sm },
   phoneMiddle: { flex: 1, marginTop: spacing.md, marginBottom: spacing.md },
   phoneMiddleContent: { gap: spacing.md, paddingBottom: spacing.sm },
-  phonePanel: { padding: spacing.md, borderRadius: 20, backgroundColor: 'rgba(18, 17, 33, 0.66)', gap: spacing.sm },
+  phonePanel: { padding: spacing.md, borderRadius: 20, backgroundColor: 'rgba(6, 43, 39, 0.78)',
+    borderWidth: 1, borderColor: 'rgba(221, 237, 116, 0.16)', gap: spacing.sm },
   phonePanelTitle: { color: '#FFFFFF', fontSize: type.heading, fontWeight: '700' },
-  phoneCaptionLine: { borderTopWidth: 1, borderColor: '#857E95', paddingTop: spacing.sm, gap: spacing.xs },
-  phoneSpeaker: { color: '#EBCFE9', fontSize: type.label, fontWeight: '800' },
+  phoneCaptionLine: { borderTopWidth: 1, borderColor: '#4C867A', paddingTop: spacing.sm, gap: spacing.xs },
+  phoneSpeaker: { color: '#DDED74', fontSize: type.label, fontWeight: '800' },
   phoneCaptionText: { color: '#FFFFFF', fontSize: type.body, lineHeight: 24 },
-  phoneDetail: { color: '#E1DAE7', fontSize: type.label, lineHeight: 20 },
-  phoneFinePrint: { color: '#CFC5D7', fontSize: 12, lineHeight: 17 },
+  phoneDetail: { color: '#D6EFE8', fontSize: type.label, lineHeight: 20 },
+  phoneFinePrint: { color: '#B5D5CC', fontSize: 12, lineHeight: 17 },
   phoneConsent: { color: '#FFFFFF', fontSize: type.body, fontWeight: '700', paddingVertical: spacing.xs },
   phoneDetailToggle: { alignSelf: 'center', paddingVertical: spacing.sm, paddingHorizontal: spacing.md },
   phoneDetailToggleText: { color: '#FFFFFF', fontSize: type.label, textDecorationLine: 'underline' },
@@ -608,8 +609,8 @@ const styles = StyleSheet.create({
   phoneControls: { flexDirection: 'row', justifyContent: 'space-evenly', gap: spacing.xs, marginBottom: spacing.md },
   phoneControl: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 102, gap: spacing.xs },
   phoneControlCircle: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: 'rgba(29, 26, 45, 0.48)' },
-  phoneControlSelected: { backgroundColor: '#D9D4E0' },
+    backgroundColor: 'rgba(255, 255, 255, 0.14)', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.20)' },
+  phoneControlSelected: { backgroundColor: '#DDED74', borderColor: '#DDED74' },
   phoneControlDisabled: { opacity: 0.42 },
   phoneControlIcon: { color: '#FFFFFF', fontSize: 31, fontWeight: '700' },
   phoneControlLabel: { color: '#FFFFFF', fontSize: type.label, textAlign: 'center' },
@@ -618,7 +619,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center', flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg,
     backgroundColor: '#DC4647' },
   endButtonText: { color: '#FFFFFF', fontSize: type.body, fontWeight: '700' },
-  retryButton: { borderWidth: 1, borderColor: '#D9D8E6', paddingHorizontal: spacing.lg,
+  retryButton: { borderWidth: 1, borderColor: '#D6EFE8', paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm, borderRadius: 22 },
   retryButtonText: { color: '#FFFFFF', fontSize: type.body, fontWeight: '700' },
   phoneEnd: { width: 78, height: 78, borderRadius: 39, alignSelf: 'center', alignItems: 'center',

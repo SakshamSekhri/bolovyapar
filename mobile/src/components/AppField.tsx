@@ -15,7 +15,8 @@ export function AppField({ label, hint, style, ...props }: Props) {
 
 const styles = StyleSheet.create({
   wrapper: { gap: spacing.sm },
-  label: { color: colors.ink, fontSize: type.label, fontWeight: '700' },
-  input: { minHeight: 52, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm, backgroundColor: colors.surface, paddingHorizontal: spacing.lg, color: colors.ink, fontSize: type.body },
+  label: { color: colors.muted, fontSize: type.caption, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.5 },
+  input: { minHeight: 46, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm,
+    backgroundColor: '#FAFCF9', paddingHorizontal: spacing.lg, color: colors.ink, fontSize: type.body },
   hint: { color: colors.muted, fontSize: type.caption, lineHeight: 18 }
 });

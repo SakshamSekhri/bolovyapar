@@ -7,6 +7,7 @@ import { useAuth } from '../auth/AuthProvider';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
 import { AppField } from '../components/AppField';
+import { AppIcon, type AppIconName } from '../components/AppIcon';
 import { Screen } from '../components/Screen';
 import { StatusPill } from '../components/StatusPill';
 import { accountApi, type BusinessKind, type RetailerLink } from '../services/accountApi';
@@ -34,10 +35,21 @@ export function RetailerDashboardScreen({ navigation }: RetailerProps) {
 }
 
 function Metric({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  const icon: AppIconName = /sales|invoice/i.test(label) ? 'receipt' : /retailer|supplier|balance|outstanding/i.test(label) ? 'users' :
+    /await|due/i.test(label) ? 'clock' : 'orders';
   return <View accessible accessibilityLabel={`${label}: ${value}${hint ? `. ${hint}` : ''}`} style={styles.metric}>
+    <View style={styles.metricIcon}><AppIcon name={icon} size={18} color={colors.primary} /></View>
     <Text style={styles.metricLabel}>{label}</Text><Text style={styles.metricValue}>{value}</Text>
     {hint ? <Text style={styles.metricHint}>{hint}</Text> : null}
   </View>;
+}
+
+function QuickAction({ title, detail, icon, onPress }: { title: string; detail: string; icon: AppIconName; onPress: () => void }) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={onPress} style={({ pressed }) =>
+    [styles.quickAction, pressed && styles.quickPressed]}>
+    <View style={styles.quickIcon}><AppIcon name={icon} size={20} color={colors.primary} /></View>
+    <View style={styles.quickCopy}><Text style={styles.quickTitle}>{title}</Text><Text style={styles.quickDetail}>{detail}</Text></View>
+  </Pressable>;
 }
 
 function Dashboard({ kind, openSettings, openConnection, openProducts, openContacts, openOrders, openOrder,
@@ -110,16 +122,34 @@ function Dashboard({ kind, openSettings, openConnection, openProducts, openConta
   }
 
   const metrics=summary?.metrics;
-  return <Screen includeTopInset>
+  return <Screen>
     <View style={styles.top}>
-      <View style={styles.identity}><Text style={styles.eyebrow}>{kind === 'supplier' ? 'SUPPLIER WORKSPACE' : 'RETAILER WORKSPACE'}</Text>
-        <Text style={styles.title}>{business?.name ?? 'BoloVyapar'}</Text></View>
+      <View style={styles.identity}><Text style={styles.eyebrow}>{new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' }).toUpperCase()}</Text>
+        <Text style={styles.title}>{kind === 'supplier' ? `Good morning, ${business?.name ?? 'supplier'}` : `Hello, ${business?.name ?? 'retailer'}`}</Text>
+        <Text style={styles.body}>{kind === 'supplier' ? 'Everything you need for today’s orders, calls and collections.' :
+          'Keep track of bills, payments and calls from your suppliers.'}</Text></View>
       <Pressable accessibilityRole="button" onPress={openSettings} style={styles.textButton}><Text style={styles.textButtonLabel}>Edit profile</Text></Pressable>
     </View>
     {offline ? <Text accessibilityRole="alert" style={styles.offline}>Offline or sync unavailable · these figures may be out of date</Text> : null}
     {message ? <Text accessibilityRole="alert" style={styles.message}>{message}</Text> : null}
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     {loading && !summary ? <ActivityIndicator color={colors.primary} size="large" /> : null}
+
+    <View style={styles.hero}>
+      <View style={styles.heroCircle} />
+      <View style={styles.heroContent}><Text style={styles.heroEyebrow}>{kind === 'supplier' ? 'FASTER ORDER TAKING' : 'YOUR BUSINESS, ORGANIZED'}</Text>
+        <Text style={styles.heroTitle}>{kind === 'supplier' ? 'From a conversation to a ready-to-check bill.' :
+          'Every supplier bill in one clear place.'}</Text>
+        <Text style={styles.heroDescription}>{kind === 'supplier' ?
+          'Record a voice order, review every item, then confirm and share it with a connected retailer.' :
+          'Find, download and share confirmations and tax invoices in seconds.'}</Text>
+        <Pressable accessibilityRole="button" onPress={kind === 'supplier' ? openVoice : openOrders} style={styles.heroButton}>
+          <AppIcon name={kind === 'supplier' ? 'mic' : 'receipt'} size={18} color={colors.primaryDark} />
+          <Text style={styles.heroButtonText}>{kind === 'supplier' ? 'Start voice order' : 'Open my bills'}</Text>
+          <AppIcon name="arrow" size={17} color={colors.primaryDark} />
+        </Pressable></View>
+      <View style={styles.heroArt}><AppIcon name={kind === 'supplier' ? 'mic' : 'receipt'} size={56} color={colors.primaryDark} /></View>
+    </View>
 
     {metrics ? <>
       <View style={styles.metricGrid}>
@@ -154,12 +184,13 @@ function Dashboard({ kind, openSettings, openConnection, openProducts, openConta
 
     <AppCard style={styles.card}>
       <Text style={styles.heading}>Quick actions</Text>
-      <View style={styles.actions}>
-        <View style={styles.action}><AppButton title={kind==='supplier'?'Orders & billing':'Bills and orders'} onPress={openOrders} /></View>
-        {openVoice ? <View style={styles.action}><AppButton title="Voice to order" onPress={openVoice} /></View> : null}
-        {openProducts ? <View style={styles.action}><AppButton title="Products" variant="secondary" onPress={openProducts} /></View> : null}
-        {openContacts ? <View style={styles.action}><AppButton title="Retailers" variant="secondary" onPress={openContacts} /></View> : null}
-        <View style={styles.action}><AppButton title={kind==='supplier'?'Call retailer':'Supplier calls'} variant="secondary" onPress={openCalls} /></View>
+      <Text style={styles.body}>The most-used work, one tap away.</Text>
+      <View style={styles.quickGrid}>
+        {openVoice ? <QuickAction title="Voice order" detail="Speak and review" icon="mic" onPress={openVoice} /> : null}
+        <QuickAction title={kind === 'supplier' ? 'Orders & bills' : 'My bills'} detail="Find and share PDFs" icon="receipt" onPress={openOrders} />
+        <QuickAction title={kind === 'supplier' ? 'Call retailer' : 'Supplier calls'} detail="Talk and capture" icon="call" onPress={openCalls} />
+        {openContacts ? <QuickAction title="Retailers" detail="Manage connections" icon="users" onPress={openContacts} /> : null}
+        {openProducts ? <QuickAction title="Products" detail="Catalog and stock" icon="orders" onPress={openProducts} /> : null}
       </View>
     </AppCard>
 
@@ -225,22 +256,42 @@ function Dashboard({ kind, openSettings, openConnection, openProducts, openConta
 const styles=StyleSheet.create({
   top:{flexDirection:'row',alignItems:'flex-start',justifyContent:'space-between',gap:spacing.md,flexWrap:'wrap'},
   identity:{flexGrow:1,minWidth:0},eyebrow:{color:colors.primaryDark,fontSize:type.caption,fontWeight:'800',letterSpacing:1.2},
-  title:{color:colors.ink,fontSize:type.title,fontWeight:'800',marginTop:spacing.xs},
+  title:{color:colors.ink,fontSize:type.title,fontWeight:'800',marginTop:spacing.xs,letterSpacing:-0.7},
+  hero:{backgroundColor:'#0B584B',borderRadius:radius.lg,padding:spacing.xl,minHeight:220,overflow:'hidden',
+    flexDirection:'row',alignItems:'center',justifyContent:'space-between'},
+  heroCircle:{position:'absolute',width:280,height:280,borderRadius:140,borderWidth:1,borderColor:'#72AD8B66',right:-48,top:-115},
+  heroContent:{maxWidth:540,flex:1,zIndex:1},
+  heroEyebrow:{color:'#C8E7B5',fontSize:type.caption,fontWeight:'900',letterSpacing:1.2},
+  heroTitle:{color:'#FFFFFF',fontSize:26,fontWeight:'800',lineHeight:31,letterSpacing:-0.5,marginTop:spacing.sm,maxWidth:470},
+  heroDescription:{color:'#D4E8DC',fontSize:type.label,lineHeight:19,marginTop:spacing.sm,maxWidth:450},
+  heroButton:{backgroundColor:colors.accent,alignSelf:'flex-start',borderRadius:radius.sm,minHeight:44,
+    paddingHorizontal:spacing.lg,marginTop:spacing.lg,flexDirection:'row',alignItems:'center',gap:spacing.sm},
+  heroButtonText:{color:colors.primaryDark,fontSize:type.label,fontWeight:'800'},
+  heroArt:{position:'absolute',right:-20,bottom:-18,width:106,height:106,borderRadius:30,backgroundColor:colors.accent,
+    alignItems:'center',justifyContent:'center',transform:[{rotate:'-9deg'}],opacity:0.55},
   textButton:{minHeight:44,justifyContent:'center',paddingHorizontal:spacing.sm},
   textButtonLabel:{color:colors.primaryDark,fontSize:type.label,fontWeight:'700'},
   offline:{color:colors.error,backgroundColor:colors.errorSoft,padding:spacing.md,borderRadius:radius.sm},
   message:{color:colors.primaryDark,backgroundColor:colors.primarySoft,padding:spacing.md,borderRadius:radius.sm},
   error:{color:colors.error,backgroundColor:colors.errorSoft,padding:spacing.md,borderRadius:radius.sm},
   metricGrid:{flexDirection:'row',flexWrap:'wrap',gap:spacing.md},
-  metric:{flexGrow:1,flexBasis:160,minWidth:0,backgroundColor:colors.surface,borderWidth:1,borderColor:colors.border,
-    borderRadius:radius.md,padding:spacing.lg,gap:spacing.xs,minHeight:110},
-  metricLabel:{color:colors.muted,fontSize:type.label,fontWeight:'700'},
-  metricValue:{color:colors.ink,fontSize:24,fontWeight:'800'},metricHint:{color:colors.muted,fontSize:type.caption},
+  metric:{flexGrow:1,flexBasis:165,minWidth:0,backgroundColor:colors.surface,borderWidth:1,borderColor:colors.border,
+    borderRadius:radius.lg,padding:spacing.lg,gap:spacing.xs,minHeight:135},
+  metricIcon:{width:30,height:30,borderRadius:10,backgroundColor:colors.primarySoft,alignItems:'center',justifyContent:'center',marginBottom:spacing.xs},
+  metricLabel:{color:colors.muted,fontSize:type.caption,fontWeight:'700'},
+  metricValue:{color:colors.ink,fontSize:24,fontWeight:'800',letterSpacing:-0.4},metricHint:{color:colors.muted,fontSize:type.caption},
   layout:{flexDirection:'row',flexWrap:'wrap',gap:spacing.lg},card:{minWidth:0,gap:spacing.md},
   columnCard:{flexGrow:1,flexBasis:340,minWidth:0,gap:spacing.md},
   heading:{color:colors.ink,fontSize:type.heading,fontWeight:'800'},body:{color:colors.muted,fontSize:type.body,lineHeight:24},
   strong:{color:colors.ink,fontSize:type.body,fontWeight:'700'},facts:{gap:spacing.xs},
   actions:{flexDirection:'row',flexWrap:'wrap',gap:spacing.sm},action:{flexGrow:1,flexBasis:150,minWidth:0},
+  quickGrid:{flexDirection:'row',flexWrap:'wrap',gap:spacing.sm},
+  quickAction:{flexGrow:1,flexBasis:180,minWidth:0,minHeight:67,borderWidth:1,borderColor:colors.border,
+    borderRadius:radius.sm,backgroundColor:'#FBFDFB',padding:spacing.md,flexDirection:'row',alignItems:'center',gap:spacing.md},
+  quickPressed:{backgroundColor:colors.primarySoft},
+  quickIcon:{width:38,height:38,borderRadius:11,backgroundColor:colors.primarySoft,alignItems:'center',justifyContent:'center'},
+  quickCopy:{minWidth:0,flex:1},quickTitle:{color:colors.ink,fontSize:type.label,fontWeight:'800'},
+  quickDetail:{color:colors.muted,fontSize:type.caption,marginTop:2},
   sectionHead:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:spacing.sm,flexWrap:'wrap'},
   listRow:{borderTopWidth:1,borderColor:colors.border,paddingTop:spacing.md,gap:spacing.xs,minHeight:60},
   rowTop:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:spacing.sm,flexWrap:'wrap'},

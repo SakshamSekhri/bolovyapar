@@ -13,7 +13,8 @@ export function Screen({ children, includeTopInset = false, scrollViewRef }: {
   return (
     <SafeAreaView style={styles.safe} edges={includeTopInset ? ['top', 'bottom'] : ['bottom']}>
       <ScrollView ref={scrollViewRef} contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        <View style={[styles.content, { paddingHorizontal: isCompact ? spacing.lg : isWide ? spacing.xxxl : spacing.xl, paddingTop: isShort ? spacing.lg : isWide ? spacing.xxxl : spacing.xxl }]}>{children}</View>
+        <View style={[styles.content, { paddingHorizontal: isCompact ? spacing.lg : isWide ? spacing.xxxl : spacing.xl,
+          paddingTop: isShort ? spacing.lg : isWide ? spacing.xxl : spacing.xl }]}>{children}</View>
       </ScrollView>
     </SafeAreaView>
   );
@@ -22,5 +23,5 @@ export function Screen({ children, includeTopInset = false, scrollViewRef }: {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
   scroll: { flexGrow: 1, alignItems: 'center' },
-  content: { width: '100%', maxWidth: 1240, paddingBottom: spacing.xxxl, gap: spacing.xxl }
+  content: { width: '100%', maxWidth: 1240, paddingBottom: spacing.xxxl, gap: spacing.lg }
 });

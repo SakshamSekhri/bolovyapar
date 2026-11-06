@@ -37,13 +37,13 @@ export function SectionTitle({ children }: { children: ReactNode }) { return <Te
 export function Row({ children }: { children: ReactNode }) { return <View style={styles.row}>{children}</View>; }
 
 const styles = StyleSheet.create({
-  choice: { borderWidth: 1, borderColor: colors.border, borderRadius: 10, padding: spacing.md,
-    gap: spacing.xs, minWidth: 120, minHeight: 48, justifyContent: 'center' },
+  choice: { borderWidth: 1, borderColor: colors.border, borderRadius: 12, padding: spacing.md,
+    gap: spacing.xs, minWidth: 120, minHeight: 48, justifyContent: 'center', backgroundColor: colors.surface },
   selected: { borderColor: colors.primary, backgroundColor: colors.primarySoft },
-  title: { color: colors.ink, fontSize: type.body, fontWeight: '700' },
+  title: { color: colors.ink, fontSize: type.label, fontWeight: '800' },
   subtitle: { color: colors.muted, fontSize: type.caption },
   error: { color: colors.error, backgroundColor: colors.errorSoft, padding: spacing.md, borderRadius: 8 },
   message: { color: colors.primaryDark, backgroundColor: colors.primarySoft, padding: spacing.md, borderRadius: 8 },
-  heading: { color: colors.ink, fontSize: type.heading, fontWeight: '800' },
+  heading: { color: colors.ink, fontSize: type.heading, fontWeight: '800', letterSpacing: -0.3 },
   row: { flexDirection: 'row', gap: spacing.md, flexWrap: 'wrap' }
 });
