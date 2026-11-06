@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { waitUntil } from '@vercel/functions';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
@@ -520,8 +521,12 @@ commerceRouter.post('/orders/:id/confirm', handler(async (request, response) => 
     await client.query(`insert into public.business_audit_log(supplier_business_id,actor_id,entity_type,entity_id,action)
       values($1,$2,'order',$3,'confirmed')`, [seller.id,authId(response),orderId]);
   });
-  await releaseCallAudioForOrder(orderId).catch((error) =>
+  const cleanup = releaseCallAudioForOrder(orderId).catch((error) =>
     logger.warn({ err: error, orderId }, 'Confirmed order call audio deletion will be retried'));
+  if (process.env.VERCEL) {
+    try { waitUntil(cleanup); }
+    catch { void cleanup; }
+  } else void cleanup;
   response.json({ confirmed: true });
 }));
 commerceRouter.post('/orders/:id/invoice', handler(async (request, response) => {

@@ -638,17 +638,22 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       }
       savedInputKey.current = inputKey;
       setSavedOrderId(order);
-      if (route.params?.callId && callAudioUntil && new Date(callAudioUntil).getTime() > Date.now())
-        await callsApi.linkOrder(session.access_token, route.params.callId, order);
+      let callLinkWarning = '';
+      if (route.params?.callId && callAudioUntil && new Date(callAudioUntil).getTime() > Date.now()) {
+        try { await callsApi.linkOrder(session.access_token, route.params.callId, order); }
+        catch { callLinkWarning = ' The call audio could not be linked and will be removed at its retention deadline.'; }
+      }
       if (confirm) {
         try { await commerceApi.confirm(session.access_token, order); }
         catch (cause) { setNotice(`Draft ${order} was saved, but confirmation failed: ${message(cause)}`); return; }
       }
+      if (confirm && callLinkWarning && route.params?.callId)
+        await callsApi.releaseAudio(session.access_token, route.params.callId).then(() => { callLinkWarning = ''; }).catch(() => undefined);
       stopCallPlayback(); setCallAudioUntil(null);
       setResult(null); setLines([]); setSample(null); setSavedOrderId(null);
       navigation.navigate('Orders', { orderId: order, openSend: confirm,
-        notice: confirm ? 'Order confirmed. Its confirmation PDF is ready. A tax invoice is issued separately when GST details are complete.'
-          : 'Draft saved. Open it below to edit or confirm.' });
+        notice: (confirm ? 'Order confirmed. Its confirmation PDF is ready. A tax invoice is issued separately when GST details are complete.'
+          : 'Draft saved. Open it below to edit or confirm.') + callLinkWarning });
     } catch (cause) { setError(message(cause)); }
     finally { savingRef.current = false; setBusy(false); }
   }

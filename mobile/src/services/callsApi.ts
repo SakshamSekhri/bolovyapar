@@ -1,5 +1,5 @@
 import { defaultApiUrl } from './api';
-import { authenticatedFetch } from './authenticatedFetch';
+import { authenticatedFetch, NetworkUnavailableError } from './authenticatedFetch';
 
 export type Call = {
   id: string; status: 'ringing' | 'active' | 'declined' | 'missed' | 'ended' | 'failed';
@@ -43,8 +43,17 @@ export const callsApi = {
   end: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/end`, 'POST', undefined, 12000),
   process: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/process`, 'POST'),
   audioUrl: (token: string, id: string) => request<{ url: string; expires_in_seconds: number }>(token, `/${encodeURIComponent(id)}/audio-url`),
-  linkOrder: (token: string, id: string, order_id: string) => request<{ linked: boolean }>(token, `/${encodeURIComponent(id)}/link-order`, 'POST', { order_id }),
-  releaseAudio: (token: string, id: string) => request<{ released: boolean }>(token, `/${encodeURIComponent(id)}/audio/release`, 'POST'),
+  linkOrder: async (token: string, id: string, order_id: string) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { return await request<{ linked: boolean }>(token, `/${encodeURIComponent(id)}/link-order`, 'POST', { order_id }, 12000); }
+      catch (error) {
+        if (attempt || !(error instanceof NetworkUnavailableError || error instanceof Error && error.name === 'AbortError')) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+    }
+    throw new Error('Could not link call audio');
+  },
+  releaseAudio: (token: string, id: string) => request<{ released: boolean }>(token, `/${encodeURIComponent(id)}/audio/release`, 'POST', undefined, 10000),
   pushToken: (token: string, deviceToken: string) =>
     request<void>(token, '/push-token', 'PUT', { token: deviceToken, platform: 'android' }),
   removePushToken: (token: string, deviceToken: string) =>
