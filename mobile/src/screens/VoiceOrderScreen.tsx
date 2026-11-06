@@ -331,9 +331,13 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     const editedRateCompatible = line.rateSource === 'edited' && metricRatio(line.unitName, unit.unit_name) === 1;
     const rate = preserveRate && line.rateSource === 'spoken' && rateRatio !== null && line.rate.trim()
       ? Number(line.rate) * rateRatio : Number.NaN;
-    const validQuantity = Boolean(line.quantity.trim()) && Number.isFinite(quantity) && quantity > 0 && Number(quantity.toFixed(3)) === quantity;
+    const unresolvedBottleCount = bottleUnit(line.unitName) && metricUnit(unit.unit_name) === 'l' &&
+      line.spokenRate !== null;
+    const validQuantity = !unresolvedBottleCount && Boolean(line.quantity.trim()) &&
+      Number.isFinite(quantity) && quantity > 0 && Number(quantity.toFixed(3)) === quantity;
     const validRate = Number.isFinite(rate) && rate >= 0 && Number(rate.toFixed(2)) === rate;
-    updateLine(line.key, { unitId, quantity: validQuantity ? String(quantity) : quantityRatio === null ? line.quantity : '',
+    updateLine(line.key, { unitId, quantity: validQuantity ? String(quantity) :
+      unresolvedBottleCount ? '' : quantityRatio === null ? line.quantity : '',
       rate: validRate ? String(rate) : editedRateCompatible || preserveRate && (rateRatio !== null || !line.spokenRateUnit) ? line.rate
         : line.spokenRate !== null && !line.rate.trim() ? ''
         : line.rateSource === 'spoken' ? '' : decimal(retailerPrice ?? unit.standard_price_paise, 2),
