@@ -22,11 +22,13 @@ type Line = { key: number; search: string; productId: string; unitId: string; qu
   rateSource: 'spoken' | 'retailer' | 'catalog' | 'edited' | null;
   instructions: string; evidence: string; confidence: number | null; issues: string[]; reviewed: boolean; showAllProducts: boolean;
   oneOffApproved: boolean; unitName: string; spokenRateUnit: string; gstRate: string; hsnCode: string;
+  spokenQuantity: number | null; spokenUnit: string; spokenRate: number | null; bottleSizeLitres: string;
   suggestions: { product_id: string; name: string; score: number }[]; spokenName: string; aliasDismissed: boolean;
   audioClip: { start_sec: number; end_sec: number } | null };
 const blankLine = (key: number): Line => ({ key, search: '', productId: '', unitId: '', quantity: '', rate: '', discount: '0',
   rateSource: null, instructions: '', evidence: '', confidence: null, issues: [], reviewed: false, showAllProducts: false,
   oneOffApproved: false, unitName: '', spokenRateUnit: '', gstRate: '', hsnCode: '', suggestions: [],
+  spokenQuantity: null, spokenUnit: '', spokenRate: null, bottleSizeLitres: '',
   spokenName: '', aliasDismissed: false, audioClip: null });
 const message = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong';
 function audioMime(name: string, reported?: string) {
@@ -44,6 +46,7 @@ function metricUnit(value: string) {
   if (/^(ml|milliliter|milliliters|millilitre|millilitres|मिलीलीटर|मिली लीटर)$/.test(unit)) return 'ml';
   return null;
 }
+function bottleUnit(value: string) { return /^(?:bottles?|बोतल|बोतलें)$/iu.test(value.trim()); }
 function metricRatio(from: string, to: string) {
   const a = metricUnit(from), b = metricUnit(to);
   if (!a || !b) return null;
@@ -325,14 +328,17 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     const quantityRatio = !line.unitId ? metricRatio(line.unitName, unit.unit_name) : null;
     const rateRatio = !line.unitId ? metricRatio(unit.unit_name, line.spokenRateUnit) : null;
     const quantity = quantityRatio === null ? Number(line.quantity) : Number(line.quantity) * quantityRatio;
+    const editedRateCompatible = line.rateSource === 'edited' && metricRatio(line.unitName, unit.unit_name) === 1;
     const rate = preserveRate && line.rateSource === 'spoken' && rateRatio !== null && line.rate.trim()
       ? Number(line.rate) * rateRatio : Number.NaN;
     const validQuantity = Boolean(line.quantity.trim()) && Number.isFinite(quantity) && quantity > 0 && Number(quantity.toFixed(3)) === quantity;
     const validRate = Number.isFinite(rate) && rate >= 0 && Number(rate.toFixed(2)) === rate;
     updateLine(line.key, { unitId, quantity: validQuantity ? String(quantity) : quantityRatio === null ? line.quantity : '',
-      rate: validRate ? String(rate) : preserveRate && (rateRatio !== null || !line.spokenRateUnit) ? line.rate
+      rate: validRate ? String(rate) : editedRateCompatible || preserveRate && (rateRatio !== null || !line.spokenRateUnit) ? line.rate
+        : line.spokenRate !== null && !line.rate.trim() ? ''
         : line.rateSource === 'spoken' ? '' : decimal(retailerPrice ?? unit.standard_price_paise, 2),
-      rateSource: validRate ? 'spoken' : preserveRate && (rateRatio !== null || !line.spokenRateUnit) ? line.rateSource
+      rateSource: validRate ? 'spoken' : editedRateCompatible || preserveRate && (rateRatio !== null || !line.spokenRateUnit) ? line.rateSource
+        : line.spokenRate !== null && !line.rate.trim() ? null
         : line.rateSource === 'spoken' ? null : retailerPrice === undefined ? 'catalog' : 'retailer',
       issues: validQuantity && quantityRatio !== null && quantityRatio !== 1
         ? [...line.issues, `Converted spoken quantity to ${quantity} ${unit.unit_name}; verify before saving`] : line.issues });
@@ -434,6 +440,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       instructions: item.instructions ?? '', evidence: item.evidence, confidence: item.confidence, issues: item.issues,
       reviewed: false, showAllProducts: false, oneOffApproved: false,
       unitName: displayUnit(item.unit_name ?? item.rate_unit ?? ''), spokenRateUnit: item.rate_unit ?? '',
+      spokenQuantity: item.quantity, spokenUnit: item.unit_name ?? '', spokenRate: item.rate, bottleSizeLitres: '',
       gstRate: account?.business?.gstin ? '' : '0', hsnCode: '',
       suggestions: item.suggestions ?? [], spokenName: item.product_name, aliasDismissed: false,
       audioClip: parsed.audio_clips?.[index] ?? null
@@ -443,7 +450,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     if (parsed.backup_warning) setNotice(parsed.backup_warning);
     else if (!parsed.matched.lines.length) setNotice('No line items were recognized. Add them manually after reviewing the transcript.');
     else if (parsed.matched.lines.some((item) => item.rate_paise === null))
-      setNotice('One or more prices are missing or use a different unit. Enter a compatible rate before saving the bill.');
+      setNotice(parsed.matched.lines.some((item) => item.rate_paise === null && item.rate !== null &&
+        (bottleUnit(item.unit_name ?? '') || bottleUnit(item.rate_unit ?? '')))
+        ? 'The bottle prices were heard. Enter each bottle size to calculate its bill amount.'
+        : 'One or more prices are missing or use a different unit. Enter a compatible rate before saving the bill.');
     else if (parsed.speech.provider.startsWith('sarvam:') && parsed.alternative_speech)
       setNotice('The order rows use the backup transcription. Review names, quantities and prices against the audio before saving.');
   }
@@ -666,6 +676,13 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         const estimate = lineEstimate(line);
         const billedLine = currentQuote?.lines[index];
         const readyToReview = Boolean(selectedUnit || (line.oneOffApproved && line.search.trim() && line.unitName.trim() && line.gstRate.trim()));
+        const pricePerBottle = bottleUnit(line.spokenRateUnit) && metricUnit(line.spokenUnit) === 'l';
+        const pricePerLitre = bottleUnit(line.spokenUnit) && metricUnit(line.spokenRateUnit) === 'l';
+        const bottleMismatch = line.spokenRate !== null && line.spokenQuantity !== null && (pricePerBottle || pricePerLitre);
+        const bottleSizeText = line.bottleSizeLitres.trim().replace(',', '.');
+        const bottleSize = Number(bottleSizeText);
+        const bottleSizeValid = /^\d+(?:\.\d{1,3})?$/.test(bottleSizeText) &&
+          bottleSize > 0 && bottleSize <= 20;
         return <AppCard key={line.key} style={styles.card}>
           <Row><SectionTitle>Item {index + 1}</SectionTitle><AppButton title="Remove" variant="secondary" onPress={() => setLines((current) => current.filter((item) => item.key !== line.key))} /></Row>
           {line.evidence ? <Text style={styles.hint}>Heard: “{line.evidence}” · AI confidence {Math.round((line.confidence ?? 0) * 100)}%</Text> : <Text style={styles.hint}>Added manually</Text>}
@@ -746,6 +763,32 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           <Row><View style={styles.field}><AppField label="Quantity" value={line.quantity} keyboardType="decimal-pad" onChangeText={(value) => updateLine(line.key, { quantity: value })} /></View>
             <View style={styles.field}><AppField label="Rate (₹ per selected unit)" value={line.rate} keyboardType="decimal-pad" onChangeText={(value) => updateLine(line.key, { rate: value, rateSource: 'edited' })} /></View>
             <View style={styles.field}><AppField label="Discount %" value={line.discount} keyboardType="decimal-pad" onChangeText={(value) => updateLine(line.key, { discount: value })} /></View></Row>
+          {line.spokenRate !== null ? <Text style={styles.hint}>Heard price: {rupees(Math.round(line.spokenRate * 100))} per {displayUnit(line.spokenRateUnit || 'unit')}</Text> : null}
+          {bottleMismatch ? <View style={styles.oneOffPrompt}>
+            <Text style={styles.name}>Bottle size needed for this bill</Text>
+            <Text style={styles.hint}>{pricePerBottle
+              ? `The order is ${line.spokenQuantity} L, but the price is per bottle.`
+              : `The order is ${line.spokenQuantity} bottles, but the price is per L.`} Enter the size of one bottle to calculate the total.</Text>
+            <Row><View style={styles.field}><AppField label="Litres in one bottle" value={line.bottleSizeLitres}
+              keyboardType="decimal-pad" placeholder="0.5 for 500 mL, 1 for 1 L" onChangeText={(value) => updateLine(line.key, { bottleSizeLitres: value })} /></View>
+              <AppButton title="Apply bottle size" disabled={!bottleSizeValid || Boolean(selectedUnit && metricUnit(selectedUnit.unit_name) !== 'l')}
+                onPress={() => {
+                  if (line.spokenQuantity === null || line.spokenRate === null) return;
+                  const quantity = pricePerLitre ? line.spokenQuantity * bottleSize : line.spokenQuantity;
+                  const rate = pricePerBottle ? line.spokenRate / bottleSize : line.spokenRate;
+                  if (!Number.isFinite(quantity) || !Number.isFinite(rate) ||
+                    Number(quantity.toFixed(3)) !== quantity || Number(rate.toFixed(2)) !== rate) {
+                    setError('This bottle size needs more precision than the bill supports. Enter the final quantity and rate manually.');
+                    return;
+                  }
+                  updateLine(line.key, { quantity: String(quantity), rate: String(rate), unitName: 'L', rateSource: 'edited',
+                    issues: [...line.issues.filter((issue) => !/Quantity unit and spoken rate unit differ|per-bottle price was heard|per-litre price was heard|Verify the spoken rate unit|Enter a valid rate/.test(issue)),
+                      `Converted using ${bottleSize} L per bottle; verify the bottle size before billing`] });
+                  setError(null);
+                }} /></Row>
+            {selectedUnit && metricUnit(selectedUnit.unit_name) !== 'l' ?
+              <Text style={styles.warning}>Choose a litre selling unit to apply this bottle size.</Text> : null}
+          </View> : null}
           {estimate ? <View style={styles.calculation}>
             <Text style={styles.body}>{displayQuantity(parseDecimal(line.quantity, 3, 'quantity'), selectedUnit?.unit_name ?? line.unitName)} × {rupees(parseDecimal(line.rate, 2, 'rate'))}/{displayUnit(selectedUnit?.unit_name ?? line.unitName)} = {rupees(estimate.gross_paise)}</Text>
             <Text style={styles.body}>Discount {line.discount}%: −{rupees(estimate.discount_paise)}</Text>

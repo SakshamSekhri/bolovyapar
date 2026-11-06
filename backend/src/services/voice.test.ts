@@ -495,6 +495,23 @@ test('four explicitly one-litre bottles become 4 L at the per-litre price', () =
   assert.equal(normalizeMarketExtraction({ ...sample, items: [hindiLine] }, hindi).items[0]?.unit_name, 'L');
 });
 
+test('Hindi oil bottle prices remain visible but cannot be billed before bottle size is known', () => {
+  const transcript = 'चार किलो मैदा चालीस रुपये किलो का, दो लीटर मस्टर्ड ऑयल सौ रुपये की बोतल है, एक किलो चीनी अस्सी रुपये किलो, चार बोतल रुचि तेल एक सौ बीस रुपये लीटर।';
+  const mustard = { ...sample.items[0]!, product_name: 'मस्टर्ड ऑयल', quantity: 2,
+    unit_name: 'लीटर', rate: null, rate_unit: null, price_basis: 'unspecified' as const,
+    evidence: 'दो लीटर मस्टर्ड ऑयल सौ रुपये की बोतल', ambiguous: true };
+  const ruchi = { ...sample.items[0]!, product_name: 'रुचि तेल', quantity: 4,
+    unit_name: 'बोतल', rate: 122, rate_unit: 'लीटर', price_basis: 'per_unit' as const,
+    evidence: 'चार बोतल रुचि तेल एक सौ बीस रुपये लीटर', ambiguous: true };
+  const result = normalizeMarketExtraction({ ...sample, items: [mustard, ruchi] }, transcript);
+  assert.deepEqual(result.items.map((item) => [item.rate, item.rate_unit]),
+    [[100, 'बोतल'], [120, 'लीटर']]);
+  const lines = matchExtraction(result, transcript, [], []).lines;
+  assert.deepEqual(lines.map((line) => line.rate_paise), [null, null]);
+  assert.match(lines[0]?.issues.join(' ') ?? '', /per-bottle price was heard/);
+  assert.match(lines[1]?.issues.join(' ') ?? '', /per-litre price was heard/);
+});
+
 test('a litre quantity with a per-kilo price requires correction before billing', () => {
   const transcript = '1.5l fortune oil 150 rs kilo';
   const line = { ...sample.items[0]!, product_name: 'fortune oil', quantity: 1.5, unit_name: 'litre',
