@@ -16,6 +16,13 @@ function host() {
 }
 
 function rooms() { return new RoomServiceClient(host(), env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET); }
+export async function callHasBothParticipants(roomId: string) {
+  try { return (await rooms().listParticipants(roomId)).filter((participant) => participant.kind !== 4).length >= 2; }
+  catch (error) {
+    if (error instanceof Error && /room.*not found|not found.*room/i.test(error.message)) return false;
+    throw error;
+  }
+}
 function egress() { return new EgressClient(host(), env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET); }
 function agents() { return new AgentDispatchClient(host(), env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET); }
 export function captionsConfigured() { return livekitConfigured() && Boolean(env.CAPTIONS_AGENT_NAME); }

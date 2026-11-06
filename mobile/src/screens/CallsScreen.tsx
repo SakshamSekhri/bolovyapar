@@ -68,6 +68,7 @@ export function CallsScreen({ route, navigation }: Props) {
     refreshing.current = true;
     try {
       const result = await callsApi.list(session.access_token);
+      if (endingRef.current) return;
       setCalls((current) => JSON.stringify(current) === JSON.stringify(result.calls) ? current : result.calls);
       setError(null);
     } catch (cause) { setError(message(cause)); }
@@ -121,6 +122,31 @@ export function CallsScreen({ route, navigation }: Props) {
       void current.leave().finally(() => setAudioState('Disconnected'));
     }
   }, [selected]);
+  useEffect(() => {
+    if (!session || !supplier || selected?.status !== 'ended' ||
+      selected.recording_status !== 'stopping' || !selected.supplier_consent_at || !selected.retailer_consent_at) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let attempts = 0;
+    const process = async () => {
+      try {
+        const { call } = await callsApi.process(session.access_token, selected.id);
+        if (cancelled) return;
+        setCalls((items) => items.map((item) => item.id === call.id ? call : item));
+        if (call.recording_status === 'ready') {
+          setNotice('Call transcript is ready. Tap Review call order draft.');
+          return;
+        }
+        if (call.recording_status === 'failed') return;
+      } catch (cause) {
+        if (!cancelled && attempts >= 5) setError(`Call transcript is delayed: ${message(cause)}`);
+      }
+      if (!cancelled && ++attempts < 6) timer = setTimeout(() => void process(), 8000);
+    };
+    timer = setTimeout(() => void process(), 2500);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [session, supplier, selected?.id, selected?.status, selected?.recording_status,
+    selected?.supplier_consent_at, selected?.retailer_consent_at]);
   useEffect(() => () => { if (audio.current) void audio.current.leave(); }, []);
   useEffect(() => {
     if (supplier && selected?.status === 'ringing') void startOutgoingTone().catch(() => {});
@@ -195,9 +221,16 @@ export function CallsScreen({ route, navigation }: Props) {
       ...item, status: item.status === 'ringing' ? 'missed' : 'ended', ended_at: new Date().toISOString()
     } : item));
     void stopOutgoingTone().catch(() => {});
-    const [remote, local] = await Promise.allSettled([
-      callsApi.end(session.access_token, callId), current?.leave() ?? Promise.resolve()
-    ]);
+    const endRemotely = async () => {
+      try { return await callsApi.end(session.access_token, callId); }
+      catch (firstError) {
+        const latest = await callsApi.get(session.access_token, callId).catch(() => null);
+        if (latest && !['ringing', 'active'].includes(latest.call.status)) return latest;
+        try { return await callsApi.end(session.access_token, callId); }
+        catch { throw firstError; }
+      }
+    };
+    const [remote, local] = await Promise.allSettled([endRemotely(), current?.leave() ?? Promise.resolve()]);
     endingRef.current = false;
     setEnding(false);
     await refresh();

@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { waitUntil } from '@vercel/functions';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
 import { pool } from '../database/pool.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
-import { captionsConfigured, createCallRoom, livekitConfigured, participantToken, recordingConfigured, startCallCaptions, stopCallCaptions, startCallRecording, stopCallRecording } from '../services/livekit.js';
+import { callHasBothParticipants, captionsConfigured, createCallRoom, livekitConfigured, participantToken, recordingConfigured, startCallCaptions, stopCallCaptions, startCallRecording, stopCallRecording } from '../services/livekit.js';
 import { notifyCall, pushConfigured } from '../services/callPush.js';
 import { processCallDraftNow, releaseCallAudio, signedCallAudioUrl } from '../services/callDraftWorker.js';
 
@@ -55,6 +56,55 @@ function view(call: Record<string, unknown>, ownerId?: string) {
   return safe;
 }
 
+function finishEndedCall(call: Awaited<ReturnType<typeof callForUser>>, callId: string, actorId: string) {
+  const job = (async () => {
+    await Promise.allSettled([
+      call.captions_dispatch_id ? stopCallCaptions(call.room_id, call.captions_dispatch_id) : Promise.resolve(),
+      ['recording', 'starting'].includes(call.recording_status)
+        ? stopCallRecording(call.room_id) : Promise.resolve(),
+      notifyCall(call.supplier_user_id === actorId ? call.retailer_user_id : call.supplier_user_id,
+        'cancelled', callId, 'Call ended')
+    ]);
+    if (call.recording_status !== 'recording' && call.recording_status !== 'starting') return;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await processCallDraftNow(callId);
+      const current = await db().query<{ recording_status: string }>(
+        'select recording_status from public.voice_calls where id=$1', [callId]);
+      if (current.rows[0]?.recording_status !== 'stopping') return;
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
+  })().catch((error) => logger.warn({ err: error, callId }, 'Call finalization will be retried by the app'));
+  if (process.env.VERCEL) {
+    try { waitUntil(job); return; }
+    catch { /* A local server has no Vercel request context. */ }
+  }
+  void job;
+}
+
+async function reconcileAbandonedCalls(ownerId: string) {
+  await db().query(`update public.voice_calls set status='missed',ended_at=now()
+    where status='ringing' and created_at<now()-interval '90 seconds'`);
+  const stale = await db().query<{ id: string; room_id: string }>(`select c.id,c.room_id
+    from public.voice_calls c join public.businesses s on s.id=c.supplier_business_id
+    join public.businesses r on r.id=c.retailer_business_id
+    where c.status='active' and c.answered_at<now()-interval '2 minutes'
+      and (s.owner_id=$1 or r.owner_id=$1) order by c.answered_at limit 3`, [ownerId]);
+  for (const item of stale.rows) {
+    try {
+      if (await callHasBothParticipants(item.room_id)) continue;
+      const client = await db().connect();
+      try {
+        const call = await callForUser(client, item.id, ownerId);
+        const ended = await client.query(`update public.voice_calls set status='ended',ended_at=now(),
+          recording_status=case when recording_status in ('recording','starting') then 'stopping' else recording_status end,
+          captions_status=case when captions_status='active' then 'stopped' else captions_status end
+          where id=$1 and status='active' and answered_at<now()-interval '2 minutes' returning id`, [item.id]);
+        if (ended.rowCount) finishEndedCall(call, item.id, ownerId);
+      } finally { client.release(); }
+    } catch (error) { logger.warn({ err: error, callId: item.id }, 'Could not reconcile abandoned call'); }
+  }
+}
+
 callsRouter.get('/status', handle(async (_request, response) => {
   response.json({ configured: livekitConfigured(), recording_configured: recordingConfigured(),
     push_configured: pushConfigured(), captions_configured: captionsConfigured() });
@@ -90,8 +140,7 @@ callsRouter.get('/retailers', handle(async (_request, response) => {
 }));
 
 callsRouter.get('/', handle(async (_request, response) => {
-  await db().query(`update public.voice_calls set status='missed',ended_at=now()
-    where status='ringing' and created_at<now()-interval '90 seconds'`);
+  await reconcileAbandonedCalls(userId(response));
   const result = await db().query(`select c.id,c.status,c.created_at,c.answered_at,c.ended_at,
     c.supplier_call_consent_at,c.retailer_call_consent_at,
     c.audio_retained_until,c.review_order_id,
@@ -113,6 +162,7 @@ callsRouter.post('/', handle(async (request, response) => {
   if (!choices.success) throw new CallError(400, 'Agree to the audio call before placing it');
   if (!livekitConfigured()) throw new CallError(503, 'LiveKit calling is not configured yet');
   const ownerId = userId(response);
+  await reconcileAbandonedCalls(ownerId);
   const first = await db().connect();
   let seller: Awaited<ReturnType<typeof ownBusiness>>;
   let retailerOwner: string;
@@ -287,22 +337,17 @@ callsRouter.post('/:id/end', handle(async (request, response) => {
   try {
     await client.query('begin');
     const call = await callForUser(client, id.data, userId(response), true);
-    if (!['ringing','active'].includes(call.status)) throw new CallError(409, 'Call already ended');
+    if (!['ringing','active'].includes(call.status)) {
+      await client.query('commit');
+      response.json({ call: view(call, userId(response)) });
+      return;
+    }
     const changed = await client.query(`update public.voice_calls set status=$2,ended_at=now(),
-      recording_status=case when recording_status='recording' then 'stopping' else recording_status end,
+      recording_status=case when recording_status in ('recording','starting') then 'stopping' else recording_status end,
       captions_status=case when captions_status='active' then 'stopped' else captions_status end
       where id=$1 returning *`, [id.data, call.status === 'ringing' ? 'missed' : 'ended']);
     await client.query('commit');
-    if (call.captions_dispatch_id) {
-      try { await stopCallCaptions(call.room_id, call.captions_dispatch_id); }
-      catch (error) { logger.warn({ err: error, callId: id.data }, 'Caption worker stop failed'); }
-    }
-    if (call.recording_status === 'recording') {
-      try { await stopCallRecording(call.room_id); }
-      catch (error) { logger.warn({ err: error, callId: id.data }, 'Recording stop will be retried'); }
-    }
-    await notifyCall(call.supplier_user_id === userId(response) ? call.retailer_user_id : call.supplier_user_id,
-      'cancelled', id.data, 'Call ended');
+    finishEndedCall(call, id.data, userId(response));
     response.json({ call: view(changed.rows[0]) });
   } catch (error) { await client.query('rollback'); throw error; }
   finally { client.release(); }

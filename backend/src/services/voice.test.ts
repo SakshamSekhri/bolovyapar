@@ -91,6 +91,30 @@ test('suspect call Whisper text uses a complete evidenced Sarvam order', async (
   assert.deepEqual(result.replacedByBackupIndices, [0]);
 });
 
+test('call backup surfaces a rice row but never bills a per-kilo quote as per-sack', async () => {
+  const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/mp4',
+    filename: 'call.mp4', source: 'call' };
+  const whisper = { transcript: 'अधिया अधिया कि आपकी है', language_code: 'hi',
+    provider: 'groq:whisper-large-v3-turbo',
+    quality: { avgLogprob: -0.9, maxCompressionRatio: 2.3, maxNoSpeechProb: 0 } };
+  const empty: Extraction = { ...sample, retailer_name: null, retailer_evidence: null, items: [] };
+  const transcript = 'चावल का रेट साढ़े तीन सौ रुपये किलो। दस कट्टे कर दो तीन सौ चालीस के हिसाब से। एक कट्टा चालीस किलो का है।';
+  const mistaken: Extraction = { ...empty, items: [{ ...sample.items[0]!, product_name: 'चावल',
+    quantity: 10, unit_name: 'कट्टा', rate: 340, rate_unit: 'कट्टा',
+    price_basis: 'per_unit', evidence: 'दस कट्टे कर दो तीन सौ चालीस के हिसाब से',
+    confidence: 0.8, ambiguous: false }] };
+  const backup: SpeechProvider = { async transcribe() { return { transcript, language_code: 'hi-IN',
+    provider: 'sarvam:saaras:v4' }; } };
+  const result = await recoverVoiceFieldsWithBackup(audio, [], whisper, empty, [], [], backup,
+    async () => mistaken);
+  assert.equal(result.speech.provider, 'sarvam:saaras:v4');
+  assert.equal(result.extraction.items[0]?.rate_unit, 'किलो');
+  assert.equal(result.extraction.items[0]?.ambiguous, true);
+  const matched = matchExtraction(result.extraction, result.speech.transcript, [], []);
+  assert.equal(matched.lines[0]?.rate_paise, null);
+  assert.match(matched.lines[0]?.issues.join(' ') ?? '', /Quantity unit and spoken rate unit differ/);
+});
+
 test('a complete high-confidence call uses Whisper without paying for Sarvam', async () => {
   const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav',
     filename: 'call.wav', source: 'call' };
