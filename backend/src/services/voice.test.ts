@@ -510,6 +510,11 @@ test('Hindi oil bottle prices remain visible but cannot be billed before bottle 
   assert.deepEqual(lines.map((line) => line.rate_paise), [null, null]);
   assert.match(lines[0]?.issues.join(' ') ?? '', /per-bottle price was heard/);
   assert.match(lines[1]?.issues.join(' ') ?? '', /per-litre price was heard/);
+  const mistakenTotal = normalizeMarketExtraction({ ...sample, items: [{ ...mustard,
+    price_basis: 'line_total', spoken_total: 100 }] }, transcript).items[0]!;
+  assert.equal(mistakenTotal.rate, 100);
+  assert.equal(mistakenTotal.rate_unit, 'बोतल');
+  assert.equal(mistakenTotal.price_basis, 'per_unit');
 });
 
 test('a litre quantity with a per-kilo price requires correction before billing', () => {

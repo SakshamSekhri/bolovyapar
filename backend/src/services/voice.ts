@@ -223,13 +223,13 @@ export function normalizeMarketExtraction(extraction: Extraction, transcript: st
     }
     // In this market a quantity + product + bare rupee amount is a quoted unit
     // rate unless the speaker explicitly says it is the total for that line.
-    if (exactEvidence && item.price_basis === 'line_total' && item.rate === null &&
-      item.spoken_total !== null && item.spoken_total !== undefined && item.spoken_total > 0 &&
-      item.quantity !== null && item.quantity > 0 && item.unit_name && item.product_name &&
-      normal(item.evidence).includes(normal(item.product_name)) &&
-      /(?:₹|रुप|रूप|rupee|rupay|\brs\b|\binr\b)/iu.test(item.evidence) &&
-      !/(?:कुल|टोटल|total|सभी के|सबके|पूरे|जमा|line total|worth of)/iu.test(item.evidence)) {
-      adjusted = { ...adjusted, rate: item.spoken_total, rate_unit: item.unit_name,
+    if (exactEvidence && adjusted.price_basis === 'line_total' && adjusted.rate === null &&
+      adjusted.spoken_total !== null && adjusted.spoken_total !== undefined && adjusted.spoken_total > 0 &&
+      adjusted.quantity !== null && adjusted.quantity > 0 && adjusted.unit_name && adjusted.product_name &&
+      normal(adjusted.evidence).includes(normal(adjusted.product_name)) &&
+      /(?:₹|रुप|रूप|rupee|rupay|\brs\b|\binr\b)/iu.test(adjusted.evidence) &&
+      !/(?:कुल|टोटल|total|सभी के|सबके|पूरे|जमा|line total|worth of)/iu.test(adjusted.evidence)) {
+      adjusted = { ...adjusted, rate: adjusted.spoken_total, rate_unit: adjusted.unit_name,
         price_basis: 'per_unit', spoken_total: null, ambiguous: true,
         confidence: Math.min(item.confidence, 0.79) };
     }
