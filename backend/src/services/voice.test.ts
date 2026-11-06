@@ -70,6 +70,23 @@ test('Whisper is used first and Sarvam is called only when it fails', async () =
   assert.deepEqual(calls, ['whisper', 'whisper', 'sarvam']);
 });
 
+test('a complete Whisper order with an empty catalog does not pay for a second transcription', async () => {
+  const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav', filename: 'sample.wav' };
+  const complete: Extraction = { retailer_name: null, retailer_evidence: null, instructions: null, items: [{
+    ...sample.items[0]!, product_name: 'मैदा', quantity: 2, unit_name: 'किलो', rate: 100,
+    rate_unit: 'किलो', evidence: 'दो किलो मैदा सौ रुपये किलो', confidence: 0.96, ambiguous: false
+  }] };
+  let backupCalls = 0;
+  const backup: SpeechProvider = { async transcribe() { backupCalls++;
+    throw new Error('A complete order should not request Sarvam'); } };
+  const result = await recoverVoiceFieldsWithBackup(audio, [],
+    { transcript: 'दो किलो मैदा सौ रुपये किलो', language_code: 'hi', provider: 'groq:whisper-large-v3-turbo' },
+    complete, [], [], backup);
+  assert.equal(backupCalls, 0);
+  assert.equal(result.alternativeSpeech, null);
+  assert.equal(result.extraction.items[0]?.rate, 100);
+});
+
 test('suspect call Whisper text uses a complete evidenced Sarvam order', async () => {
   const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav',
     filename: 'call.wav', source: 'call' };
@@ -352,7 +369,7 @@ test('backup can recover a uniquely matched product when Whisper mishears its na
 });
 
 test('an empty catalog keeps both transcriptions visible when product names disagree', async () => {
-  const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav', filename: 'sample.wav' };
+  const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav', filename: 'sample.wav', forceComparison: true };
   const original: Extraction = { ...sample, retailer_name: null, retailer_evidence: null, items: [{
     ...sample.items[0]!, product_name: 'मेच', quantity: 10, unit_name: 'किलो', rate: 1000,
     rate_unit: 'किलो', evidence: 'दस किलो मेच एक हजार रुपये की'

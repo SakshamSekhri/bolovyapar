@@ -75,8 +75,10 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   const alternativeMatched = alternativeSpeech && alternativeExtraction
     ? matchExtraction(alternativeExtraction, alternativeSpeech.transcript, products, contacts) : null;
   const clips = extraction.items.map((item) => evidenceClip(item.evidence, speech.words));
-  const { words: _speechWords, ...publicSpeech } = speech;
-  const publicAlternative = alternativeSpeech ? (({ words: _alternativeWords, ...rest }) => rest)(alternativeSpeech) : null;
+  const publicSpeech = { ...speech };
+  delete publicSpeech.words;
+  const publicAlternative = alternativeSpeech ? { ...alternativeSpeech } : null;
+  if (publicAlternative) delete publicAlternative.words;
   return { speech: publicSpeech, alternative_speech: publicAlternative, alternative_extraction: alternativeExtraction,
     alternative_matched: alternativeMatched, extraction, matched,
     backup_warning: backupWarning, audio_clips: clips,

@@ -1,6 +1,5 @@
 import { useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
-import Constants from 'expo-constants';
+import { StyleSheet, Text, View } from 'react-native';
 import { useAuth } from '../auth/AuthProvider';
 import { AppButton } from '../components/AppButton';
 import { AppCard } from '../components/AppCard';
@@ -8,7 +7,7 @@ import { AppField } from '../components/AppField';
 import { BusinessFields, type BusinessFormValues } from '../components/BusinessFields';
 import { Screen } from '../components/Screen';
 import { accountApi } from '../services/accountApi';
-import { signInWithGoogle, signOut } from '../services/auth';
+import { signOut } from '../services/auth';
 import { colors, spacing, type } from '../theme/tokens';
 
 export function SettingsScreen() {
@@ -48,13 +47,10 @@ export function SettingsScreen() {
     finally { setBusy(false); }
   }
 
-  async function linkGoogle() {
+  async function leaveAccount() {
     setBusy(true); setError(null); setMessage(null);
-    try {
-      if (Platform.OS !== 'web' && Constants.appOwnership === 'expo') throw new Error('Google linking needs a development build.');
-      await signInWithGoogle(true);
-      setMessage('Google account linked.');
-    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not link Google account'); }
+    try { await signOut(); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not sign out. Please try again.'); }
     finally { setBusy(false); }
   }
 
@@ -74,9 +70,11 @@ export function SettingsScreen() {
       </AppCard>
       <AppCard style={styles.card}>
         <Text style={styles.heading}>Account</Text>
-        <Text style={styles.body}>A verified Google account with the same email is linked automatically by Supabase. Manual linking requires enabling it in Supabase Auth.</Text>
-        <AppButton title="Link a Google account" variant="secondary" disabled={busy} onPress={() => void linkGoogle()} />
-        <AppButton title="Sign out" variant="secondary" disabled={busy} onPress={() => void signOut()} />
+        <Text style={styles.body}>{session?.user.app_metadata?.providers?.includes('google') ||
+          session?.user.app_metadata?.provider === 'google' ? 'Signed in with Google.' :
+          'Your account is ready to use.'}</Text>
+        <AppButton title={busy ? 'Signing out…' : 'Sign out'} variant="secondary" disabled={busy}
+          onPress={() => void leaveAccount()} />
       </AppCard>
     </View>
   </Screen>;

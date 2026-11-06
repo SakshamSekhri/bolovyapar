@@ -170,6 +170,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const [meterAvailable, setMeterAvailable] = useState(true);
   const [sample, setSample] = useState<Sample | null>(null);
   const [consent, setConsent] = useState(false);
+  const [compareBoth, setCompareBoth] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [loading, setLoading] = useState(true);
@@ -558,7 +559,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const uploaded = Platform.OS === 'web' && sample.file ? await prepareVoiceAudio(sample.file) : sample.file;
       const preparedSample = uploaded && uploaded !== sample.file
         ? { ...sample, file: uploaded, name: uploaded.name, mimeType: uploaded.type } : sample;
-      const parsed = await commerceApi.processVoice(session.access_token, preparedSample);
+      const parsed = await commerceApi.processVoice(session.access_token, preparedSample, compareBoth ? 'full' : 'fast');
       applyVoiceResult(parsed);
     } catch (cause) { setError(message(cause)); }
     finally { setBusy(false); }
@@ -685,6 +686,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: consent }} onPress={() => setConsent((value) => !value)} style={styles.consent}>
         <Text style={styles.body}>{consent ? '☑' : '☐'} I have consent from every person recorded. Audio is sent to Groq Whisper, or to Sarvam if Whisper fails or an item or price needs a second check. The transcript is sent to Groq for order extraction. BoloVyapar does not store the raw audio.</Text>
       </Pressable>
+      <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: compareBoth }}
+        onPress={() => setCompareBoth((value) => !value)} style={styles.consent}>
+        <Text style={styles.body}>{compareBoth ? '☑' : '☐'} Compare Whisper and Sarvam for this order (slower). Clear orders use Whisper first; unclear items and missing prices get a second check automatically.</Text>
+      </Pressable>
       <AppButton title={busy ? 'Processing…' : 'Transcribe and extract'} onPress={() => void processSample()} disabled={!sample || !consent || busy || loading || recording} />
       {busy ? <ActivityIndicator color={colors.primary} /> : null}
     </AppCard>
@@ -720,17 +725,18 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         {result.extraction.retailer_name ? <Text style={styles.body}>Spoken retailer: {result.extraction.retailer_name}</Text> : null}
         <AppField label="Find retailer" value={retailerSearch} onChangeText={(value) => {
           setRetailerSearch(value); setContactId(''); setRetailerReviewed(false); setError(null);
-        }} hint="Search saved retailers by name, phone or email. Leave empty to see all." />
+        }} hint="Search saved and connected retailers by name, phone or email. Leave empty to see all." />
         <Row><AppButton title="Clear search" variant="secondary" onPress={() => setRetailerSearch('')} />
           <AppButton title="Manage retailers" variant="secondary" onPress={() => navigation.navigate('Contacts')} /></Row>
         {loading ? <ActivityIndicator color={colors.primary} /> : <Text style={styles.hint}>
           {retailerMatches.length ? `${retailerMatches.length} retailer${retailerMatches.length === 1 ? '' : 's'} found` :
-            contacts.length ? 'No saved retailer matches. Clear the search or add the retailer in Retailers.' : 'No saved retailers yet. Add one in Retailers.'}
+            contacts.length ? 'No retailer matches. Clear the search or add the retailer in Retailers.' : 'No retailers yet. Connect or add one in Retailers.'}
         </Text>}
         {selectedContact ? <Text style={styles.name}>Selected retailer: {selectedContact.name}</Text> :
           <Text style={styles.hint}>Select a retailer below to use it for this order.</Text>}
         <Row>{retailerMatches.map((contact) => <Choice key={contact.id} title={contact.name}
-          subtitle={[contact.phone, contact.email].filter(Boolean).join(' · ') || undefined}
+          subtitle={[contact.retailer_business_id ? 'Connected retailer' : 'Saved retailer', contact.phone, contact.email]
+            .filter(Boolean).join(' · ')}
           selected={contactId === contact.id} onPress={() => {
           setContactId(contact.id); setRetailerSearch(contact.name); setRetailerReviewed(false); setPlace(contact.state ?? account?.business?.state ?? '');
           setLines((current) => current.map((line) => {

@@ -190,6 +190,11 @@ commerceRouter.get('/contacts', handler(async (_request, response) => {
   const client = await ready().connect();
   try {
     const seller = await business(client, authId(response), 'supplier');
+    await client.query(`insert into public.retailer_contacts
+      (supplier_business_id,retailer_business_id,name,phone,address_line1,address_line2,city,state,postal_code,gstin)
+      select l.supplier_business_id,r.id,r.name,r.phone,r.address_line1,r.address_line2,r.city,r.state,r.postal_code,r.gstin
+      from public.retailer_links l join public.businesses r on r.id=l.retailer_business_id
+      where l.supplier_business_id=$1 and l.status='active' on conflict do nothing`, [seller.id]);
     const result = await client.query(`select c.*,coalesce(jsonb_agg(to_jsonb(p) order by p.product_unit_id) filter (where p.product_unit_id is not null),'[]'::jsonb) prices
       from public.retailer_contacts c left join public.retailer_prices p on p.retailer_contact_id=c.id
       where c.supplier_business_id=$1 group by c.id order by c.archived_at nulls first,c.name`, [seller.id]);

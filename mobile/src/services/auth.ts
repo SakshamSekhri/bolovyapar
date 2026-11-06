@@ -100,11 +100,15 @@ export async function updatePassword(password: string) {
 }
 
 export async function signOut() {
-  const { data } = await requireClient().auth.getSession();
-  if (data.session) {
-    const { unregisterCallNotifications } = await import('./callNotifications');
-    await unregisterCallNotifications(data.session.access_token).catch(() => {});
+  const client = requireClient();
+  const { data } = await client.auth.getSession();
+  // Removing a push token can wait on the device or network. Do not hold up local sign-out.
+  if (data.session) void import('./callNotifications').then(({ unregisterCallNotifications }) =>
+    unregisterCallNotifications(data.session!.access_token)).catch(() => undefined);
+  const result = await client.auth.signOut({ scope: 'local' });
+  // Supabase removes the current session even when its server request fails.
+  if (result.error) {
+    const { data: current } = await client.auth.getSession();
+    if (current.session) throw result.error;
   }
-  const result = await requireClient().auth.signOut();
-  if (result.error) throw result.error;
 }

@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { segmentCallAudio } from './callAudioSegments.js';
 
-export type AudioSample = { buffer: Buffer; mimeType: string; filename: string; source?: 'call' | 'memo' };
+export type AudioSample = { buffer: Buffer; mimeType: string; filename: string; source?: 'call' | 'memo'; forceComparison?: boolean };
 export type SpeechResult = { transcript: string; language_code: string | null; provider: string;
   words?: { word: string; start: number; end: number }[];
   quality?: { avgLogprob: number | null; maxCompressionRatio: number | null; maxNoSpeechProb: number | null } };
@@ -267,11 +267,12 @@ export async function recoverVoiceFieldsWithBackup(sample: AudioSample, keyterms
     alternativeExtraction: null as Extraction | null, backupWarning: null as string | null };
   const firstMatched = matchExtraction(extraction, speech.transcript, products, contacts);
   const needsCatalogRecovery = products.length > 0 && firstMatched.lines.some((line) => !line.product_id || !line.product_unit_id);
-  const needsEmptyCatalogComparison = products.length === 0 && extraction.items.length > 0 && sample.source !== 'call';
-  const suspectPrimary = sample.source === 'call' && suspectWhisperResult(speech, extraction);
+  const suspectPrimary = suspectWhisperResult(speech, extraction);
+  const needsClarification = extraction.items.length === 0 || extraction.items.some((item) => item.ambiguous || item.confidence < 0.6 ||
+    item.quantity === null || !item.product_name || !item.unit_name);
   if (speech.provider !== 'groq:whisper-large-v3-turbo' ||
     (!extraction.items.some((item) => item.rate === null && item.price_basis !== 'budget' && item.price_basis !== 'line_total') &&
-      !needsCatalogRecovery && !needsEmptyCatalogComparison && !suspectPrimary)) return unchanged;
+      !needsCatalogRecovery && !needsClarification && !sample.forceComparison && !suspectPrimary)) return unchanged;
   try {
     const alternateSpeech = await backup.transcribe(sample, keyterms);
     const alternate = normalizeMarketExtraction(await extract(alternateSpeech.transcript), alternateSpeech.transcript);
