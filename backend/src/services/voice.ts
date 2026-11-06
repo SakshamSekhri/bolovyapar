@@ -27,7 +27,7 @@ export class GroqWhisperSpeechProvider implements SpeechProvider {
     if (prompt) form.append('prompt', prompt);
     const response = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
       method: 'POST', headers: { Authorization: `Bearer ${env.GROQ_API_KEY}` }, body: form,
-      signal: AbortSignal.timeout(45000)
+      signal: AbortSignal.timeout(90000)
     });
     const data = z.object({ text: z.string(), language: z.string().nullable().optional(),
       words: z.array(z.object({ word: z.string(), start: z.number(), end: z.number() })).optional(),
@@ -66,7 +66,7 @@ export function whisperPrompt(keyterms: string[]) {
 export class SarvamSpeechProvider implements SpeechProvider {
   async transcribe(sample: AudioSample, keyterms: string[]): Promise<SpeechResult> {
     if (!env.SARVAM_API_KEY) throw new Error('Sarvam API key is not configured');
-    if (sample.source === 'call') {
+    if (sample.source === 'call' || sample.source === 'memo') {
       const parts = await segmentCallAudio(sample);
       const results: SpeechResult[] = [];
       for (const part of parts) results.push(await this.transcribe(part, keyterms));

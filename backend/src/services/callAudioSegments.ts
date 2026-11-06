@@ -30,7 +30,7 @@ export async function segmentCallAudio(sample: AudioSample): Promise<AudioSample
     const parts = (await readdir(directory)).filter((name) => /^part-\d{3}\.wav$/.test(name)).sort();
     if (!parts.length || parts.length > 30) throw new Error('Call audio is too long for backup transcription');
     const samples = await Promise.all(parts.map(async (name) => ({
-      buffer: await readFile(join(directory, name)), mimeType: 'audio/wav', filename: name, source: 'memo' as const
+      buffer: await readFile(join(directory, name)), mimeType: 'audio/wav', filename: name
     })));
     if (samples.some((part) => part.buffer.length <= 44)) throw new Error('Call audio contains an empty segment');
     return samples;

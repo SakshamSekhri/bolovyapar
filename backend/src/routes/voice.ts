@@ -35,7 +35,7 @@ voiceRouter.post('/process', (request, response, next) => upload.single('audio')
       [response.locals.account.user.id, 'supplier'])).rows[0];
     if (!seller) { response.status(403).json({ error: { code: 'SUPPLIER_REQUIRED', message: 'Supplier account required' } }); return; }
     const result = await processVoiceOrder(seller.id, { buffer: request.file.buffer,
-      mimeType: request.file.mimetype, filename: request.file.originalname.slice(0, 100) || 'sample.m4a' });
+      mimeType: request.file.mimetype, filename: request.file.originalname.slice(0, 100) || 'sample.m4a', source: 'memo' });
     response.json(result);
   } catch (error) { failure(response, error); }
 });

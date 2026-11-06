@@ -17,7 +17,7 @@ import { colors, spacing, type } from '../theme/tokens';
 import { Choice, Notice, Row, SectionTitle, decimal, displayQuantity, displayUnit, parseDecimal, rupees } from './CommerceCommon';
 
 type Props = NativeStackScreenProps<RootStackParams, 'VoiceOrder'>;
-type Sample = { uri: string; name: string; mimeType: string; file?: globalThis.File };
+type Sample = { uri: string; name: string; mimeType: string; file?: globalThis.File; durationSeconds?: number };
 type Line = { key: number; search: string; productId: string; unitId: string; quantity: string; rate: string; discount: string;
   rateSource: 'spoken' | 'retailer' | 'catalog' | 'edited' | null;
   instructions: string; evidence: string; confidence: number | null; issues: string[]; reviewed: boolean; showAllProducts: boolean;
@@ -145,6 +145,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     isMeteringEnabled: true, android: { ...RecordingPresets.HIGH_QUALITY.android, audioSource: 'voice_communication' } });
   const nativeRecorderState = useAudioRecorderState(recorder, 120);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recordedMs = useRef(0);
+  const segmentStartedAt = useRef(0);
+  const recordingRef = useRef(false);
+  const pausedRef = useRef(false);
   const webRecorder = useRef<MediaRecorder | null>(null);
   const webMeter = useRef<{ context: AudioContext; interval: ReturnType<typeof setInterval> } | null>(null);
   const webChunks = useRef<Blob[]>([]);
@@ -155,6 +159,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const [playingAudio, setPlayingAudio] = useState<string | null>(null);
   const [callAudioUntil, setCallAudioUntil] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [recordedSeconds, setRecordedSeconds] = useState(0);
   const [meterHistory, setMeterHistory] = useState<number[]>(Array(18).fill(0));
   const [meterAvailable, setMeterAvailable] = useState(true);
   const [sample, setSample] = useState<Sample | null>(null);
@@ -179,11 +185,18 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const [aliasSavingKey, setAliasSavingKey] = useState<number | null>(null);
 
   useEffect(() => {
-    if (Platform.OS !== 'web' && recording && nativeRecorderState.metering !== undefined) {
+    if (Platform.OS !== 'web' && recording && !paused && nativeRecorderState.metering !== undefined) {
       const level = meterLevel(nativeRecorderState.metering);
       setMeterHistory((current) => [...current.slice(1), level]);
     }
-  }, [nativeRecorderState.metering, recording]);
+  }, [nativeRecorderState.metering, recording, paused]);
+
+  useEffect(() => {
+    if (!recording || paused) return;
+    const update = () => setRecordedSeconds(Math.floor((recordedMs.current + Date.now() - segmentStartedAt.current) / 1000));
+    const interval = setInterval(update, 250);
+    return () => clearInterval(interval);
+  }, [recording, paused]);
 
   useFocusEffect(useCallback(() => {
     if (!session) return;
@@ -349,7 +362,14 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   };
 
   async function stopRecording() {
+    if (!recordingRef.current) return;
+    if (!pausedRef.current) recordedMs.current += Date.now() - segmentStartedAt.current;
+    recordingRef.current = false;
+    pausedRef.current = false;
+    const durationSeconds = Math.ceil(recordedMs.current / 1000);
     setRecording(false);
+    setPaused(false);
+    setRecordedSeconds(durationSeconds);
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     try {
@@ -367,7 +387,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         webSampleUrl.current = uri;
         const name = mimeType === 'audio/mp4' ? 'voice-order.m4a' :
           mimeType === 'audio/ogg' ? 'voice-order.ogg' : 'voice-order.webm';
-        setSample({ uri, name, mimeType, file: new globalThis.File([blob], name, { type: mimeType }) });
+        setSample({ uri, name, mimeType, file: new globalThis.File([blob], name, { type: mimeType }), durationSeconds });
       } else {
       await recorder.stop();
       const uri = recorder.uri;
@@ -375,7 +395,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const mimeType = Platform.OS === 'web' ? 'audio/webm' : 'audio/mp4';
       const name = `voice-order.${Platform.OS === 'web' ? 'webm' : 'm4a'}`;
       const file = Platform.OS === 'web' ? new globalThis.File([await (await fetch(uri)).blob()], name, { type: mimeType }) : undefined;
-      setSample({ uri, name, mimeType, file });
+      setSample({ uri, name, mimeType, file, durationSeconds });
       await setAudioModeAsync({ allowsRecording: false });
       }
       setResult(null); setQuote(null); setNotice('Recording ready. Review consent, then process it.');
@@ -386,9 +406,44 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       webRecorder.current = null; setRecording(false);
     }
   }
+  function armRecordingTimer() {
+    segmentStartedAt.current = Date.now();
+    const remaining = 120000 - recordedMs.current;
+    timer.current = setTimeout(() => {
+      if (remaining <= 29000) void stopRecording();
+      else pauseRecording(true);
+    }, Math.min(29000, remaining));
+  }
+  function pauseRecording(atLimit = false) {
+    if (!recordingRef.current || pausedRef.current) return;
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    try {
+      if (Platform.OS === 'web' && webRecorder.current) webRecorder.current.pause();
+      else recorder.pause();
+      recordedMs.current += Date.now() - segmentStartedAt.current;
+      pausedRef.current = true;
+      setRecordedSeconds(Math.floor(recordedMs.current / 1000));
+      setPaused(true);
+      setNotice(atLimit ? 'Recording paused. Continue for more items, or finish this recording.' : 'Recording paused. Continue when ready.');
+    } catch (cause) { setError(message(cause)); }
+  }
+  function continueRecording() {
+    if (!recordingRef.current || !pausedRef.current) return;
+    try {
+      if (Platform.OS === 'web' && webRecorder.current) webRecorder.current.resume();
+      else recorder.record();
+      pausedRef.current = false;
+      setPaused(false);
+      setNotice(null);
+      armRecordingTimer();
+    } catch (cause) { setError(message(cause)); }
+  }
   async function startRecording() {
     setError(null); setNotice(null);
     setMeterHistory(Array(18).fill(0)); setMeterAvailable(true);
+    recordedMs.current = 0; setRecordedSeconds(0); setPaused(false);
+    pausedRef.current = false;
     try {
       if (Platform.OS === 'web' && typeof MediaRecorder !== 'undefined') {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: {
@@ -406,8 +461,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           mediaRecorder.start();
           startWebMeter(stream);
         } catch (cause) { stream.getTracks().forEach((track) => track.stop()); throw cause; }
+        recordingRef.current = true;
         setRecording(true); setSample(null); setResult(null); setQuote(null);
-        timer.current = setTimeout(() => { void stopRecording(); }, 29000);
+        armRecordingTimer();
         return;
       }
       const permission = await requestRecordingPermissionsAsync();
@@ -415,8 +471,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();
       recorder.record();
+      recordingRef.current = true;
       setRecording(true); setSample(null); setResult(null); setQuote(null);
-      timer.current = setTimeout(() => { void stopRecording(); }, 29000);
+      armRecordingTimer();
     } catch (cause) { setError(message(cause)); }
   }
   async function pickAudio() {
@@ -576,15 +633,19 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
 
   return <Screen>
     <Text style={styles.title}>Voice to order</Text>
-    <Text style={styles.body}>Record or upload a short sample (up to 30 seconds). Review every field before saving.</Text>
+    <Text style={styles.body}>Record up to 2 minutes. Pause when needed; every 30 seconds the recorder pauses so you can continue or finish. Review every field before saving.</Text>
     <AppCard style={styles.card}>
       <SectionTitle>Audio sample</SectionTitle>
       <Row>
-        <AppButton title={recording ? 'Stop recording' : 'Record voice'} onPress={() => void (recording ? stopRecording() : startRecording())} disabled={busy} />
+        {!recording ? <AppButton title="Record voice" onPress={() => void startRecording()} disabled={busy} /> : <>
+          <AppButton title={paused ? 'Continue recording' : 'Pause recording'}
+            onPress={() => paused ? continueRecording() : pauseRecording()} disabled={busy} />
+          <AppButton title="Finish recording" variant="secondary" onPress={() => void stopRecording()} disabled={busy} />
+        </>}
         <AppButton title="Upload audio" variant="secondary" onPress={() => void pickAudio()} disabled={busy || recording} />
       </Row>
-      {recording ? <Text style={styles.warning}>Recording… stops automatically after 29 seconds.</Text> : null}
-      {recording ? <View style={styles.meterCard} accessibilityRole="progressbar"
+      {recording ? <Text style={styles.warning}>{paused ? 'Paused' : 'Recording'} · {Math.floor(recordedSeconds / 60)}:{String(recordedSeconds % 60).padStart(2, '0')} / 2:00</Text> : null}
+      {recording && !paused ? <View style={styles.meterCard} accessibilityRole="progressbar"
         accessibilityLabel="Live microphone level" accessibilityValue={{ min: 0, max: 100,
           now: Math.round((meterHistory[meterHistory.length - 1] ?? 0) * 100) }}>
         <Text style={styles.hint}>Microphone level · speak normally and watch the bars move</Text>
@@ -593,7 +654,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
             backgroundColor: level > 0.88 ? colors.error : colors.primary }]} />)}</View> :
           <Text style={styles.hint}>Live level is unavailable on this browser; recording continues.</Text>}
       </View> : null}
-      {sample ? <Text style={styles.body}>Selected: {sample.name}</Text> : null}
+      {sample ? <Text style={styles.body}>Selected: {sample.name}{sample.durationSeconds ? ` · ${sample.durationSeconds} seconds` : ''}</Text> : null}
       <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: consent }} onPress={() => setConsent((value) => !value)} style={styles.consent}>
         <Text style={styles.body}>{consent ? '☑' : '☐'} I have consent from every person recorded. Audio is sent to Groq Whisper, or to Sarvam if Whisper fails or an item or price needs a second check. The transcript is sent to Groq for order extraction. BoloVyapar does not store the raw audio.</Text>
       </Pressable>
