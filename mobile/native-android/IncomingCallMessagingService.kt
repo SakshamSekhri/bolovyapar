@@ -6,7 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
-import android.net.Uri
+import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
@@ -29,7 +29,7 @@ class IncomingCallMessagingService : ExpoFirebaseMessagingService() {
 }
 
 object IncomingCallNotification {
-  private const val CHANNEL = "bolovyapar-incoming-v1"
+  private const val CHANNEL = "bolovyapar-incoming-v2"
   const val EXTRA_CALL_ID = "bolovyapar_call_id"
   const val EXTRA_CALLER = "bolovyapar_caller"
   const val EXTRA_ACTION = "bolovyapar_action"
@@ -45,7 +45,7 @@ object IncomingCallNotification {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (manager.getNotificationChannel(CHANNEL) != null) return
-    val sound = Uri.parse("android.resource://${context.packageName}/raw/call_ring")
+    val sound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
     val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
       .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
     val channel = NotificationChannel(CHANNEL, "BoloVyapar calls", NotificationManager.IMPORTANCE_HIGH)
@@ -82,6 +82,7 @@ object IncomingCallNotification {
       .setContentText("Incoming call from $caller")
       .setCategory(NotificationCompat.CATEGORY_CALL)
       .setPriority(NotificationCompat.PRIORITY_MAX)
+      .setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
       .setStyle(NotificationCompat.CallStyle.forIncomingCall(person,
         actionIntent(context, callId, caller, "decline"), actionIntent(context, callId, caller, "accept")))
       .setContentIntent(fullScreen)
