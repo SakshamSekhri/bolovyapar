@@ -3,7 +3,7 @@ import { EncodingType, StorageAccessFramework } from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import { Linking, Platform } from 'react-native';
 import { defaultApiUrl } from './api';
-import { authenticatedFetch } from './authenticatedFetch';
+import { authenticatedFetch, NetworkUnavailableError } from './authenticatedFetch';
 
 export type Unit = { id: string; product_id: string; unit_name: string; standard_price_paise: number; stock_factor_milli: number; active: boolean };
 export type Product = { id: string; name: string; sku: string | null; aliases: string[]; packaging: string | null;
@@ -34,6 +34,7 @@ export type ContactInput = { name: string; retailer_business_id: string | null; 
   address_line1: string | null; address_line2: string | null; city: string | null; state: string | null; postal_code: string | null;
   gstin: string | null; notes: string | null };
 export type OrderInput = { retailer_contact_id: string; place_of_supply_state: string; instructions: string | null;
+  client_order_id?: string;
   expected_total_paise?: number; expected_updated_at?: string;
   lines: ({ source?: 'catalog'; product_unit_id: string; quantity_milli: number; rate_paise?: number;
     discount_bps: number; instructions: string | null } | { source: 'one_off'; product_name: string; unit_name: string;
@@ -67,20 +68,38 @@ function url(path: string) {
   return `${defaultApiUrl.replace(/\/$/, '')}/api/account/commerce${path}`;
 }
 async function request<T>(token: string, path: string, method = 'GET', body?: object): Promise<T> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 20000);
-  try {
-    const response = await authenticatedFetch(token, url(path), { method, signal: controller.signal,
-      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined });
-    const result: unknown = await response.json();
-    if (!response.ok) {
-      const message = typeof result === 'object' && result !== null && 'error' in result && typeof result.error === 'object' && result.error !== null && 'message' in result.error
-        ? String(result.error.message) : `API returned ${response.status}`;
-      throw new Error(message);
-    }
-    return result as T;
-  } finally { clearTimeout(timeout); }
+  const retrySafe = method === 'GET' || path === '/orders/quote' || path.endsWith('/confirm') ||
+    method === 'POST' && path === '/orders' && Boolean(body && 'client_order_id' in body);
+  for (let attempt = 0; attempt < (retrySafe ? 3 : 1); attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), method === 'GET' ? 20000 : 30000);
+    try {
+      const response = await authenticatedFetch(token, url(path), { method, signal: controller.signal,
+        headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined });
+      if ([500, 502, 503, 504].includes(response.status) && retrySafe && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+        continue;
+      }
+      const result: unknown = await response.json();
+      if (!response.ok) {
+        const message = typeof result === 'object' && result !== null && 'error' in result && typeof result.error === 'object' && result.error !== null && 'message' in result.error
+          ? String(result.error.message) : `API returned ${response.status}`;
+        throw new Error(message);
+      }
+      return result as T;
+    } catch (error) {
+      const interrupted = error instanceof NetworkUnavailableError || error instanceof SyntaxError ||
+        error instanceof Error && error.name === 'AbortError';
+      if (interrupted && retrySafe && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+        continue;
+      }
+      if (interrupted) throw new Error('Connection was interrupted. Your order is still on this screen; check internet and try again.');
+      throw error;
+    } finally { clearTimeout(timeout); }
+  }
+  throw new Error('Could not complete the request. Please try again.');
 }
 
 async function fetchPdf(token: string, path: string, filename: string): Promise<PdfDocument> {

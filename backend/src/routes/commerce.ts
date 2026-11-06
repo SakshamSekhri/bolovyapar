@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
@@ -31,6 +32,7 @@ const orderLineSchema = z.union([
 ]);
 const orderSchema = z.object({ retailer_contact_id: id, place_of_supply_state: z.string().trim().min(1).max(80),
   instructions: text(2000), expected_total_paise: money.optional(), expected_updated_at: z.iso.datetime().optional(),
+  client_order_id: id.optional(),
   lines: z.array(orderLineSchema).min(1).max(100) }).strict();
 const documentKind = z.enum(['confirmation', 'invoice']);
 const sendBillSchema = z.object({ recipient_business_id: id, document_kind: documentKind,
@@ -271,6 +273,11 @@ async function detailedOrder(client: PoolClient, userId: string, orderId: string
 
 async function saveOrder(client: PoolClient, userId: string, data: OrderInput, orderId?: string) {
   const seller = await business(client, userId, 'supplier');
+  if (!orderId && data.client_order_id) {
+    const existing = await client.query('select id from public.orders where id=$1 and supplier_business_id=$2',
+      [data.client_order_id, seller.id]);
+    if (existing.rows[0]) return data.client_order_id;
+  }
   const contact = ensureRow((await client.query(`select * from public.retailer_contacts where id=$1 and supplier_business_id=$2 and archived_at is null`,
     [data.retailer_contact_id, seller.id])).rows[0], 'Contact') as Record<string, string | null>;
   if (!seller.state) throw new CommerceError(400, 'Set the supplier state in your business profile first');
@@ -329,11 +336,19 @@ async function saveOrder(client: PoolClient, userId: string, data: OrderInput, o
       subtotal_paise=$7,discount_paise=$8,taxable_paise=$9,cgst_paise=$10,sgst_paise=$11,igst_paise=$12,total_paise=$13 where id=$1`,
       [orderId, contact.id, retailerId, data.place_of_supply_state, mode, data.instructions ?? null, ...Object.values(totals)]);
   } else {
-    const created = await client.query(`insert into public.orders(supplier_business_id,retailer_contact_id,retailer_business_id,place_of_supply_state,tax_mode,
+    const requestedId = data.client_order_id ?? randomUUID();
+    const created = await client.query(`insert into public.orders(id,supplier_business_id,retailer_contact_id,retailer_business_id,place_of_supply_state,tax_mode,
       instructions,subtotal_paise,discount_paise,taxable_paise,cgst_paise,sgst_paise,igst_paise,total_paise)
-      values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id`,
-      [seller.id, contact.id, retailerId, data.place_of_supply_state, mode, data.instructions ?? null, ...Object.values(totals)]);
-    idValue = created.rows[0].id;
+      values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+      on conflict (id) do nothing returning id`,
+      [requestedId, seller.id, contact.id, retailerId, data.place_of_supply_state, mode, data.instructions ?? null, ...Object.values(totals)]);
+    if (!created.rows[0]) {
+      const existing = await client.query('select id from public.orders where id=$1 and supplier_business_id=$2',
+        [requestedId, seller.id]);
+      if (!existing.rows[0]) throw new CommerceError(409, 'Order ID is already in use');
+      return requestedId;
+    }
+    idValue = requestedId;
   }
   for (const line of calculated) {
     await client.query(`insert into public.order_lines(order_id,product_id,product_unit_id,product_name,sku,hsn_code,unit_name,quantity_milli,
@@ -467,7 +482,8 @@ commerceRouter.post('/orders/:id/confirm', handler(async (request, response) => 
   await transaction(async (client) => {
     const seller = await business(client, authId(response), 'supplier');
     const order = ensureRow((await client.query('select * from public.orders where id=$1 and supplier_business_id=$2 for update', [orderId, seller.id])).rows[0], 'Order');
-    if (order.status !== 'draft') throw new CommerceError(409, 'Order is already confirmed');
+    if (order.status === 'confirmed' || order.status === 'invoiced') return;
+    if (order.status !== 'draft') throw new CommerceError(409, 'Order cannot be confirmed');
     const lines = await client.query(`select l.*,p.archived_at,u.active from public.order_lines l
       left join public.products p on p.id=l.product_id left join public.product_units u on u.id=l.product_unit_id
       where l.order_id=$1 order by l.position`, [orderId]);

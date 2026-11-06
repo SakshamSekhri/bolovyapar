@@ -1,5 +1,9 @@
 import { supabase } from './supabase';
 
+export class NetworkUnavailableError extends Error {
+  constructor() { super('Could not connect to BoloVyapar. Check your internet connection and try again.'); }
+}
+
 let refreshPending: Promise<string | null> | null = null;
 
 function refreshAccessToken(): Promise<string | null> {
@@ -17,7 +21,10 @@ export async function authenticatedFetch(token: string, input: string, init: Req
   const send = (accessToken: string) => {
     const headers = new Headers(init.headers);
     headers.set('Authorization', `Bearer ${accessToken}`);
-    return fetch(input, { ...init, headers });
+    return fetch(input, { ...init, headers }).catch((error: unknown) => {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      throw new NetworkUnavailableError();
+    });
   };
   const response = await send(token);
   if (response.status !== 401) return response;

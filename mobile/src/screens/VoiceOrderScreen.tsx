@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RecordingPresets, createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
+import { randomUUID } from 'expo-crypto';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
@@ -155,6 +156,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const webSampleUrl = useRef<string | null>(null);
   const nextKey = useRef(1);
   const loadedCallId = useRef<string | null>(null);
+  const pendingCreateId = useRef<string | null>(null);
+  const pendingCreateInputKey = useRef<string | null>(null);
+  const savedInputKey = useRef<string | null>(null);
+  const savingRef = useRef(false);
   const audioPlayer = useRef<ReturnType<typeof createAudioPlayer> | HTMLAudioElement | null>(null);
   const [playingAudio, setPlayingAudio] = useState<string | null>(null);
   const [callAudioUntil, setCallAudioUntil] = useState<string | null>(null);
@@ -179,6 +184,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const [quote, setQuote] = useState<Awaited<ReturnType<typeof commerceApi.quoteOrder>>['quote'] | null>(null);
   const [quoteKey, setQuoteKey] = useState('');
   const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [quoteRetry, setQuoteRetry] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [savedOrderId, setSavedOrderId] = useState<string | null>(null);
@@ -489,6 +495,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     } catch (cause) { setError(message(cause)); }
   }
   function applyVoiceResult(parsed: VoiceResult) {
+    pendingCreateId.current = null; pendingCreateInputKey.current = null; savedInputKey.current = null;
     setResult(parsed); setSavedOrderId(null); setQuote(null); setQuoteKey('');
     setContactId(parsed.matched.retailer_contact_id ?? '');
     setRetailerSearch(''); setRetailerReviewed(false); setPlace('');
@@ -597,10 +604,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       }).catch((cause: unknown) => { if (active) { setQuote(null); setQuoteError(message(cause)); } });
     }, 500);
     return () => { active = false; clearTimeout(timeout); };
-  }, [session, result, inputKey]);
+  }, [session, result, inputKey, quoteRetry]);
 
   async function save(confirm: boolean) {
-    if (!session || !result) return;
+    if (!session || !result || savingRef.current) return;
     if (!currentQuote) {
       try { orderInput(); setError(quoteError ?? 'Wait for the bill preview to finish calculating'); }
       catch (cause) { setError(message(cause)); }
@@ -611,10 +618,25 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const missingHsn = lines.findIndex((line) => line.oneOffApproved && !line.hsnCode.trim());
       if (missingHsn >= 0) { setError(`Item ${missingHsn + 1}: enter the HSN code before confirming this GST order`); return; }
     }
+    savingRef.current = true;
     setBusy(true); setError(null); setNotice(null);
     try {
       const data = orderInput();
-      const { order } = await commerceApi.saveOrder(session.access_token, { ...data, expected_total_paise: currentQuote.total_paise }, savedOrderId ?? undefined);
+      const payload = { ...data, expected_total_paise: currentQuote.total_paise };
+      let order = savedOrderId;
+      if (!order) {
+        if (!pendingCreateId.current) {
+          pendingCreateId.current = randomUUID();
+          pendingCreateInputKey.current = inputKey;
+        }
+        ({ order } = await commerceApi.saveOrder(session.access_token,
+          { ...payload, client_order_id: pendingCreateId.current }));
+        if (pendingCreateInputKey.current !== inputKey)
+          await commerceApi.saveOrder(session.access_token, payload, order);
+      } else if (savedInputKey.current !== inputKey) {
+        await commerceApi.saveOrder(session.access_token, payload, order);
+      }
+      savedInputKey.current = inputKey;
       setSavedOrderId(order);
       if (route.params?.callId && callAudioUntil && new Date(callAudioUntil).getTime() > Date.now())
         await callsApi.linkOrder(session.access_token, route.params.callId, order);
@@ -628,7 +650,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         notice: confirm ? 'Order confirmed. Its confirmation PDF is ready. A tax invoice is issued separately when GST details are complete.'
           : 'Draft saved. Open it below to edit or confirm.' });
     } catch (cause) { setError(message(cause)); }
-    finally { setBusy(false); }
+    finally { savingRef.current = false; setBusy(false); }
   }
 
   return <Screen>
@@ -881,7 +903,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           <Text style={styles.body}>CGST: {rupees(currentQuote.cgst_paise)} · SGST: {rupees(currentQuote.sgst_paise)} · IGST: {rupees(currentQuote.igst_paise)}</Text>
           <Text style={styles.body}>Tax: {rupees(currentQuote.cgst_paise + currentQuote.sgst_paise + currentQuote.igst_paise)} ({currentQuote.tax_mode})</Text>
           <Text style={styles.total}>Total: {rupees(currentQuote.total_paise)}</Text></> : <Text style={styles.hint}>Complete the fields to calculate the bill.</Text>}
-        {quoteError ? <Text style={styles.warning}>{quoteError}</Text> : null}
+        {quoteError ? <><Text style={styles.warning}>{quoteError}</Text>
+          <AppButton title="Retry bill total" variant="secondary" onPress={() => setQuoteRetry((value) => value + 1)} /></> : null}
         <Text style={styles.hint}>The server recalculates tax and total after edits. A complete quote can be saved as a draft. To confirm, also check the retailer and every item.</Text>
         <Row><AppButton title="Save draft" variant="secondary" disabled={busy} onPress={() => void save(false)} />
           <AppButton title="Confirm order" disabled={busy} onPress={() => void save(true)} /></Row>
