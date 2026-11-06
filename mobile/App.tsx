@@ -227,7 +227,12 @@ function AppNavigator() {
       </View>
       <View style={styles.workspaceMain}>
         {showChrome && kind ? <WorkspaceHeader kind={kind} name={account?.business?.name ?? 'BoloVyapar'}
-          active={activeSection} onNavigate={navigateWorkspace} /> : null}
+          active={activeSection} onNavigate={navigateWorkspace}
+          onOpenActivityItem={(section, id) => {
+            if (!navigationRef.isReady()) return;
+            if (section === 'calls') navigationRef.navigate('Calls', { callId: id });
+            else navigationRef.navigate('Orders', { deliveryId: id });
+          }} /> : null}
     <Stack.Navigator key="workspace-stack" initialRouteName={readyCall ? 'Calls' : undefined} screenOptions={{
       headerStyle: { backgroundColor: colors.background }, headerTintColor: colors.ink,
       headerTitleStyle: { fontWeight: '700' }, contentStyle: { backgroundColor: colors.background },

@@ -1,11 +1,16 @@
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useState } from 'react';
+import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { AppIcon, type AppIconName } from './AppIcon';
+import { useAuth } from '../auth/AuthProvider';
+import { callsApi, type Call } from '../services/callsApi';
+import { commerceApi, type ReceivedBill } from '../services/commerceApi';
 import { colors, radius, spacing, type } from '../theme/tokens';
 
 export type WorkspaceSection = 'home' | 'voice' | 'orders' | 'calls' | 'retailers' | 'products' | 'settings';
 type Props = { kind: 'supplier' | 'retailer'; name: string; active: WorkspaceSection;
-  onNavigate: (section: WorkspaceSection) => void };
+  onNavigate: (section: WorkspaceSection) => void;
+  onOpenActivityItem?: (section: 'calls' | 'orders', id: string) => void };
 type Item = { key: WorkspaceSection; label: string; icon: AppIconName };
 
 function sections(kind: Props['kind']): Item[] {
@@ -54,16 +59,48 @@ export function WorkspaceSidebar({ kind, name, active, onNavigate }: Props) {
   </View>;
 }
 
-export function WorkspaceHeader({ kind, name, active, onNavigate }: Props) {
+export function WorkspaceHeader({ kind, name, active, onNavigate, onOpenActivityItem }: Props) {
   const compact = useWindowDimensions().width < 900;
+  const { session } = useAuth();
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const [activityError, setActivityError] = useState<string | null>(null);
+  const [activityItems, setActivityItems] = useState<ActivityItem[]>([]);
   const label = sections(kind).find((item) => item.key === active)?.label ?? 'Workspace';
+  async function openActivity() {
+    setActivityOpen(true);
+    if (!session) return;
+    setActivityLoading(true); setActivityError(null);
+    const [callResult, billResult] = await Promise.allSettled([
+      callsApi.list(session.access_token),
+      kind === 'retailer' ? commerceApi.receivedBills(session.access_token) : Promise.resolve({ deliveries: [] as ReceivedBill[] })
+    ]);
+    const calls = callResult.status === 'fulfilled' ? callResult.value.calls : [];
+    const bills = billResult.status === 'fulfilled' ? billResult.value.deliveries : [];
+    const items: ActivityItem[] = [
+      ...calls.map((call) => callActivity(call, kind)),
+      ...bills.map((bill) => billActivity(bill))
+    ];
+    items.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    setActivityItems(items.slice(0, 12));
+    if (callResult.status === 'rejected' && billResult.status === 'rejected')
+      setActivityError('Could not load recent activity. Check your connection and try again.');
+    else if (callResult.status === 'rejected' || billResult.status === 'rejected')
+      setActivityError('Some recent activity could not be loaded.');
+    setActivityLoading(false);
+  }
+  function openItem(item: ActivityItem) {
+    setActivityOpen(false);
+    if (onOpenActivityItem) onOpenActivityItem(item.section, item.id);
+    else onNavigate(item.section);
+  }
   return <SafeAreaView edges={['top']} style={styles.headerSafe}>
     <View style={styles.header}>
       <View style={[styles.mobileBrand, compact && mobileHeaderStyles.brand]}><Brand small /></View>
       <View style={[styles.desktopCrumb, compact && mobileHeaderStyles.crumb]}><Text style={styles.crumb}>Workspace  /  <Text style={styles.crumbCurrent}>{label}</Text></Text></View>
       <View style={styles.headerActions}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Notifications" onPress={() => onNavigate(kind === 'retailer' ? 'orders' : 'calls')}
-          style={styles.headerIcon}><AppIcon name="bell" size={18} color={colors.primaryDark} /><View style={styles.notificationDot} /></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Recent activity" onPress={() => void openActivity()}
+          style={styles.headerIcon}><AppIcon name="bell" size={18} color={colors.primaryDark} /></Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Business settings" onPress={() => onNavigate('settings')}
           style={[styles.businessPill, compact && mobileHeaderStyles.business]}>
           {!compact ? <Text numberOfLines={1} style={styles.businessName}>{name}</Text> : null}
@@ -71,7 +108,50 @@ export function WorkspaceHeader({ kind, name, active, onNavigate }: Props) {
         </Pressable>
       </View>
     </View>
+    <Modal visible={activityOpen} transparent animationType="fade" onRequestClose={() => setActivityOpen(false)}>
+      <View style={styles.activityOverlay}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={() => setActivityOpen(false)} accessibilityLabel="Close recent activity" />
+        <View style={styles.activityPanel}>
+          <View style={styles.activityHeading}><View><Text style={styles.activityTitle}>Recent activity</Text>
+            <Text style={styles.activitySub}>Calls and bills for your business</Text></View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Close recent activity" onPress={() => setActivityOpen(false)}
+              style={styles.activityClose}><Text style={styles.activityCloseText}>✕</Text></Pressable></View>
+          {activityLoading ? <ActivityIndicator color={colors.primary} style={styles.activityLoader} /> :
+            <ScrollView contentContainerStyle={styles.activityList} showsVerticalScrollIndicator={false}>
+              {activityError ? <Text accessibilityRole="alert" style={styles.activityError}>{activityError}</Text> : null}
+              {!activityItems.length ? <Text style={styles.activityEmpty}>No recent calls or bills yet.</Text> :
+                activityItems.map((item) => <Pressable key={item.key} accessibilityRole="button" onPress={() => openItem(item)}
+                  style={({ pressed }) => [styles.activityItem, pressed && styles.pressed]}>
+                  <View style={styles.activityItemIcon}><AppIcon name={item.icon} size={19} color={colors.primary} /></View>
+                  <View style={styles.activityItemCopy}><Text style={styles.activityItemTitle}>{item.title}</Text>
+                    <Text style={styles.activityItemDetail}>{item.detail}</Text>
+                    <Text style={styles.activityItemTime}>{new Date(item.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</Text></View>
+                  <AppIcon name="arrow" size={17} color={colors.muted} />
+                </Pressable>)}
+            </ScrollView>}
+          <Pressable accessibilityRole="button" onPress={() => void openActivity()} style={styles.activityRefresh}>
+            <Text style={styles.activityRefreshText}>Refresh activity</Text></Pressable>
+        </View>
+      </View>
+    </Modal>
   </SafeAreaView>;
+}
+
+type ActivityItem = { key: string; id: string; title: string; detail: string; at: string;
+  section: 'calls' | 'orders'; icon: AppIconName };
+
+function callActivity(call: Call, kind: Props['kind']): ActivityItem {
+  const other = kind === 'supplier' ? call.retailer_name : call.supplier_name;
+  const ready = kind === 'supplier' && call.recording_status === 'ready';
+  const status = ready ? 'Transcript ready' : call.status === 'ringing' ? kind === 'supplier' ? 'Outgoing call' : 'Incoming call' :
+    call.status === 'missed' ? 'Missed call' : call.status === 'active' ? 'Call in progress' : 'Call ended';
+  return { key: `call-${call.id}`, id: call.id, title: status, detail: other, at: call.ended_at ?? call.answered_at ?? call.created_at,
+    section: 'calls', icon: 'call' };
+}
+
+function billActivity(bill: ReceivedBill): ActivityItem {
+  return { key: `bill-${bill.id}`, id: bill.id, title: bill.document_kind === 'invoice' ? 'Tax invoice received' : 'Order confirmation received',
+    detail: `From ${bill.supplier_name}`, at: bill.sent_at, section: 'orders', icon: 'receipt' };
 }
 
 export function WorkspaceBottomNav({ kind, active, onNavigate }: Props) {
@@ -119,7 +199,29 @@ const styles = StyleSheet.create({
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   headerIcon: { width: 38, height: 38, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm,
     alignItems: 'center', justifyContent: 'center' },
-  notificationDot: { position: 'absolute', right: 9, top: 8, width: 6, height: 6, borderRadius: 3, backgroundColor: colors.amber },
+  activityOverlay: { flex: 1, backgroundColor: 'rgba(7, 35, 31, 0.45)', justifyContent: 'center', padding: spacing.lg },
+  activityPanel: { alignSelf: 'center', width: '100%', maxWidth: 480, maxHeight: '80%', backgroundColor: colors.surface,
+    borderRadius: radius.lg, padding: spacing.lg, gap: spacing.md },
+  activityHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
+  activityTitle: { color: colors.ink, fontSize: type.heading, fontWeight: '800' },
+  activitySub: { color: colors.muted, fontSize: type.label, marginTop: spacing.xs },
+  activityClose: { width: 36, height: 36, borderRadius: radius.sm, backgroundColor: colors.background,
+    alignItems: 'center', justifyContent: 'center' },
+  activityCloseText: { color: colors.ink, fontSize: 16, fontWeight: '700' },
+  activityLoader: { marginVertical: spacing.xxl },
+  activityList: { gap: spacing.sm, paddingBottom: spacing.sm },
+  activityError: { color: colors.error, fontSize: type.label },
+  activityEmpty: { color: colors.muted, fontSize: type.body, paddingVertical: spacing.xl, textAlign: 'center' },
+  activityItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, borderWidth: 1,
+    borderColor: colors.border, borderRadius: radius.sm, padding: spacing.md },
+  activityItemIcon: { width: 38, height: 38, borderRadius: radius.sm, backgroundColor: colors.primarySoft,
+    alignItems: 'center', justifyContent: 'center' },
+  activityItemCopy: { flex: 1, gap: 2 },
+  activityItemTitle: { color: colors.ink, fontSize: type.label, fontWeight: '800' },
+  activityItemDetail: { color: colors.muted, fontSize: type.label },
+  activityItemTime: { color: colors.muted, fontSize: type.caption },
+  activityRefresh: { alignSelf: 'center', paddingVertical: spacing.sm, paddingHorizontal: spacing.md },
+  activityRefreshText: { color: colors.primary, fontSize: type.label, fontWeight: '800' },
   businessPill: { minHeight: 38, borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm,
     paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, maxWidth: 220 },
   businessName: { color: colors.ink, fontSize: type.caption, fontWeight: '800', flexShrink: 1 },
