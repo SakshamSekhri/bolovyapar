@@ -7,7 +7,7 @@
   "functions": {
     "api/index.mjs": {
       "maxDuration": 300,
-      "includeFiles": "backend/{assets/fonts,certs}/**"
+      "includeFiles": "{backend/{assets/fonts,certs}/**,node_modules/@ffmpeg-installer/linux-x64/**}"
     }
   },
   "crons": [

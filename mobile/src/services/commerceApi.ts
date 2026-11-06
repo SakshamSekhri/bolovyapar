@@ -55,6 +55,7 @@ export type VoiceExtraction = { retailer_name: string | null; retailer_evidence:
     rate: number | null; rate_unit: string | null; evidence: string }[] };
 export type VoiceMatch = { retailer_contact_id: string | null; retailer_issues: string[]; lines: VoiceLine[] };
 export type VoiceResult = { speech: { transcript: string; language_code: string | null; provider: string };
+  backup_warning?: string | null;
   alternative_speech: { transcript: string; language_code: string | null; provider: string } | null;
   alternative_extraction: VoiceExtraction | null; alternative_matched: VoiceMatch | null;
   extraction: VoiceExtraction; matched: VoiceMatch;

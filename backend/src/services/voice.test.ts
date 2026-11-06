@@ -91,7 +91,7 @@ test('suspect call Whisper text uses a complete evidenced Sarvam order', async (
   assert.deepEqual(result.replacedByBackupIndices, [0]);
 });
 
-test('call transcription keeps a sound Whisper result and shows the backup for review', async () => {
+test('a complete high-confidence call uses Whisper without paying for Sarvam', async () => {
   const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav',
     filename: 'call.wav', source: 'call' };
   const transcript = 'दो किलो मैदा 100 रुपये प्रति किलो';
@@ -99,16 +99,45 @@ test('call transcription keeps a sound Whisper result and shows the backup for r
     unit_name: 'किलो', rate: 100, rate_unit: 'किलो', price_basis: 'per_unit' as const,
     evidence: transcript, confidence: 0.95, ambiguous: false };
   const extraction: Extraction = { ...sample, retailer_name: null, retailer_evidence: null, items: [item] };
-  const backup: SpeechProvider = { async transcribe() { return {
-    transcript: 'दो किलो मैदा 120 रुपये प्रति किलो', language_code: 'hi-IN', provider: 'sarvam:saaras:v4' }; } };
+  const backup: SpeechProvider = { async transcribe() { throw new Error('Backup should not be called'); } };
   const first = { transcript, language_code: 'hi', provider: 'groq:whisper-large-v3-turbo',
     quality: { avgLogprob: -0.2, maxCompressionRatio: 1.1, maxNoSpeechProb: 0.1 } };
   const result = await recoverVoiceFieldsWithBackup(audio, [], first, extraction, [], [], backup,
     async (text) => ({ ...extraction, items: [{ ...item, rate: 120, evidence: text }] }));
   assert.equal(suspectWhisperResult(first, extraction), false);
   assert.equal(result.speech.provider, 'groq:whisper-large-v3-turbo');
-  assert.equal(result.alternativeSpeech?.provider, 'sarvam:saaras:v4');
+  assert.equal(result.alternativeSpeech, null);
   assert.equal(result.extraction.items[0]?.rate, 100);
+});
+
+test('weak call Whisper prices give way to evidenced backup even with an unfinished last item', async () => {
+  const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/mp4',
+    filename: 'call.mp4', source: 'call' };
+  const transcript = 'दो किलो दाल 300000 रुपये, दो किलो चने 800000 रुपये, एक किलो चीनी';
+  const first: Extraction = { ...sample, retailer_name: null, retailer_evidence: null, items: [
+    { ...sample.items[0]!, product_name: 'दाल', quantity: 2, unit_name: 'किलो', rate: 300000,
+      rate_unit: 'किलो', price_basis: 'per_unit', evidence: 'दो किलो दाल 300000 रुपये' },
+    { ...sample.items[0]!, product_name: 'चने', quantity: 2, unit_name: 'किलो', rate: 800000,
+      rate_unit: 'किलो', price_basis: 'per_unit', evidence: 'दो किलो चने 800000 रुपये' },
+    { ...sample.items[0]!, product_name: 'चीनी', quantity: 1, unit_name: 'किलो', rate: null,
+      rate_unit: null, price_basis: 'unspecified', evidence: 'एक किलो चीनी', ambiguous: true }
+  ] };
+  const secondText = 'दो किलो दाल 300 रुपये, दो किलो चने 1800 रुपये, एक किलो चीनी';
+  const second: Extraction = { ...first, items: [
+    { ...first.items[0]!, rate: 300, evidence: 'दो किलो दाल 300 रुपये' },
+    { ...first.items[1]!, rate: 1800, evidence: 'दो किलो चने 1800 रुपये' },
+    { ...first.items[2]! }
+  ] };
+  const backup: SpeechProvider = { async transcribe() { return {
+    transcript: secondText, language_code: 'hi-IN', provider: 'sarvam:saaras:v4' }; } };
+  const whisper = { transcript, language_code: 'hi', provider: 'groq:whisper-large-v3-turbo',
+    quality: { avgLogprob: -0.96, maxCompressionRatio: 2.35, maxNoSpeechProb: 0 } };
+  const result = await recoverVoiceFieldsWithBackup(audio, [], whisper, first, [], [], backup,
+    async () => second);
+  assert.equal(suspectWhisperResult(whisper, first), true);
+  assert.equal(result.speech.provider, 'sarvam:saaras:v4');
+  assert.deepEqual(result.extraction.items.map((item) => item.rate), [300, 1800, null]);
+  assert.deepEqual(result.replacedByBackupIndices, [0, 1, 2]);
 });
 
 test('exact catalog and packaging match preserves the spoken rate and discount', () => {

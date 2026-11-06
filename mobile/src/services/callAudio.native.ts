@@ -1,10 +1,13 @@
 import { AndroidAudioTypePresets, AudioSession, registerGlobals } from '@livekit/react-native';
 import { Room, RoomEvent } from 'livekit-client';
-import { Platform } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import type { CallAudio, CallCaption } from './callAudio';
 
 registerGlobals();
 let active: Room | null = null;
+const ongoingCall = Platform.OS === 'android' ? NativeModules.BoloOngoingCall as {
+  start: () => Promise<void>; stop: () => Promise<void>
+} | undefined : undefined;
 
 export async function joinAudioCall(url: string, token: string, onState: (state: string) => void,
   onSpeaker: (name: string | null) => void, onCaption: (caption: CallCaption) => void): Promise<CallAudio> {
@@ -23,6 +26,10 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
     }).catch(() => {});
   });
   try {
+    if (Platform.OS === 'android') {
+      if (!ongoingCall) throw new Error('Android call service is unavailable. Install the latest APK.');
+      await ongoingCall.start();
+    }
     await AudioSession.configureAudio({
       android: { preferredOutputList: ['headset', 'bluetooth', 'earpiece', 'speaker'],
         audioTypeOptions: AndroidAudioTypePresets.communication },
@@ -36,6 +43,7 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
   } catch (error) {
     await room.disconnect();
     await AudioSession.stopAudioSession();
+    await ongoingCall?.stop().catch(() => {});
     if (active === room) active = null;
     throw error;
   }
@@ -52,7 +60,10 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
   return {
     async leave() {
       try { await room.disconnect(); }
-      finally { await AudioSession.stopAudioSession(); if (active === room) active = null; }
+      finally {
+        try { await AudioSession.stopAudioSession(); }
+        finally { await ongoingCall?.stop().catch(() => {}); if (active === room) active = null; }
+      }
     },
     async mute(muted) { await room.localParticipant.setMicrophoneEnabled(!muted); },
     supportsSpeaker: true,

@@ -440,7 +440,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     })));
     const contact = contacts.find((item) => item.id === parsed.matched.retailer_contact_id);
     setPlace(contact?.state ?? account?.business?.state ?? '');
-    if (!parsed.matched.lines.length) setNotice('No line items were recognized. Add them manually after reviewing the transcript.');
+    if (parsed.backup_warning) setNotice(parsed.backup_warning);
+    else if (!parsed.matched.lines.length) setNotice('No line items were recognized. Add them manually after reviewing the transcript.');
     else if (parsed.matched.lines.some((item) => item.rate_paise === null))
       setNotice('One or more prices are missing or use a different unit. Enter a compatible rate before saving the bill.');
     else if (parsed.speech.provider.startsWith('sarvam:') && parsed.alternative_speech)
@@ -456,7 +457,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       applyVoiceResult(call.extracted_order as VoiceResult);
       setCallAudioUntil(call.audio_retained_until);
       setSavedOrderId(call.review_order_id);
-      setNotice('Call draft loaded. Check the transcript, retailer, items, quantities and prices before saving.');
+      setNotice((call.extracted_order as VoiceResult).backup_warning ??
+        'Call draft loaded. Check the transcript, retailer, items, quantities and prices before saving.');
     }).catch((cause) => { loadedCallId.current = null; setError(message(cause)); });
   // The review screen loads a given call draft once after its catalog data is ready.
   }, [session, loading, route.params?.callId]);

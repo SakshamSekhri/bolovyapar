@@ -57,10 +57,11 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   const firstExtraction = await extractOrder(firstSpeech.transcript);
   logger.info({ elapsedMs: Date.now() - startedAt, itemCount: firstExtraction.items.length }, 'Voice extraction completed');
   const { speech, extraction, recoveredRateIndices, recoveredProductIndices, replacedByBackupIndices,
-    alternativeSpeech, alternativeExtraction } = env.SARVAM_API_KEY
+    alternativeSpeech, alternativeExtraction, backupWarning } = env.SARVAM_API_KEY
     ? await recoverVoiceFieldsWithBackup(sample, keyterms, firstSpeech, firstExtraction, products, contacts)
     : { speech: firstSpeech, extraction: firstExtraction, recoveredRateIndices: [], recoveredProductIndices: [], replacedByBackupIndices: [],
-      alternativeSpeech: null, alternativeExtraction: null };
+      alternativeSpeech: null, alternativeExtraction: null,
+      backupWarning: sample.source === 'call' ? 'Second transcription is not configured. Verify every price against the call audio.' : null };
   const matched = matchExtraction(extraction, speech.transcript, products, contacts);
   logger.info({ provider: speech.provider, elapsedMs: Date.now() - startedAt,
     itemCount: extraction.items.length, backupUsed: speech.provider !== firstSpeech.provider },
@@ -69,6 +70,8 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   for (const index of recoveredRateIndices) matched.lines[index]?.issues.push('Price recovered from backup transcription; verify it against the audio');
   for (const index of recoveredProductIndices) matched.lines[index]?.issues.push('Product name recovered from backup transcription; verify it against the audio');
   for (const index of replacedByBackupIndices) matched.lines[index]?.issues.push('Backup transcription selected; verify this item’s name, quantity, unit and price against the audio');
+  if (backupWarning && sample.source === 'call')
+    for (const line of matched.lines) line.issues.push(backupWarning);
   const alternativeMatched = alternativeSpeech && alternativeExtraction
     ? matchExtraction(alternativeExtraction, alternativeSpeech.transcript, products, contacts) : null;
   const clips = extraction.items.map((item) => evidenceClip(item.evidence, speech.words));
@@ -76,5 +79,6 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   const publicAlternative = alternativeSpeech ? (({ words: _alternativeWords, ...rest }) => rest)(alternativeSpeech) : null;
   return { speech: publicSpeech, alternative_speech: publicAlternative, alternative_extraction: alternativeExtraction,
     alternative_matched: alternativeMatched, extraction, matched,
-    audio_clips: clips, consent_recorded_at: new Date().toISOString(), audio_retained: false };
+    backup_warning: backupWarning, audio_clips: clips,
+    consent_recorded_at: new Date().toISOString(), audio_retained: false };
 }

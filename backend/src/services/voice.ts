@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { env } from '../config/env.js';
+import { segmentCallAudio } from './callAudioSegments.js';
 
 export type AudioSample = { buffer: Buffer; mimeType: string; filename: string; source?: 'call' | 'memo' };
 export type SpeechResult = { transcript: string; language_code: string | null; provider: string;
@@ -65,6 +66,14 @@ export function whisperPrompt(keyterms: string[]) {
 export class SarvamSpeechProvider implements SpeechProvider {
   async transcribe(sample: AudioSample, keyterms: string[]): Promise<SpeechResult> {
     if (!env.SARVAM_API_KEY) throw new Error('Sarvam API key is not configured');
+    if (sample.source === 'call') {
+      const parts = await segmentCallAudio(sample);
+      const results: SpeechResult[] = [];
+      for (const part of parts) results.push(await this.transcribe(part, keyterms));
+      return { transcript: results.map((result) => result.transcript).join('\n').slice(0, 10000),
+        language_code: results.find((result) => result.language_code)?.language_code ?? null,
+        provider: 'sarvam:saaras:v4' };
+    }
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(sample.buffer)], { type: sample.mimeType }), sample.filename);
     form.append('model', 'saaras:v4');
@@ -91,7 +100,7 @@ export async function transcribeWithFallback(sample: AudioSample, keyterms: stri
 
 export function suspectWhisperResult(speech: SpeechResult, extraction: Extraction): boolean {
   const quality = speech.quality;
-  if (quality?.avgLogprob !== null && quality?.avgLogprob !== undefined && quality.avgLogprob < -1) return true;
+  if (quality?.avgLogprob !== null && quality?.avgLogprob !== undefined && quality.avgLogprob < -0.8) return true;
   if (quality?.maxCompressionRatio !== null && quality?.maxCompressionRatio !== undefined && quality.maxCompressionRatio > 2.4) return true;
   if (quality?.maxNoSpeechProb !== null && quality?.maxNoSpeechProb !== undefined && quality.maxNoSpeechProb > 0.65) return true;
   const words = speech.transcript.toLocaleLowerCase('en-IN').split(/\s+/u).filter(Boolean);
@@ -197,38 +206,41 @@ export async function recoverVoiceFieldsWithBackup(sample: AudioSample, keyterms
   backup: SpeechProvider = new SarvamSpeechProvider(), extract: (transcript: string) => Promise<Extraction> = extractOrder) {
   const unchanged = { speech, extraction, recoveredRateIndices: [] as number[], recoveredProductIndices: [] as number[],
     replacedByBackupIndices: [] as number[], alternativeSpeech: null as SpeechResult | null,
-    alternativeExtraction: null as Extraction | null };
+    alternativeExtraction: null as Extraction | null, backupWarning: null as string | null };
   const firstMatched = matchExtraction(extraction, speech.transcript, products, contacts);
   const needsCatalogRecovery = products.length > 0 && firstMatched.lines.some((line) => !line.product_id || !line.product_unit_id);
-  const needsEmptyCatalogComparison = products.length === 0 && extraction.items.length > 0;
+  const needsEmptyCatalogComparison = products.length === 0 && extraction.items.length > 0 && sample.source !== 'call';
   const suspectPrimary = sample.source === 'call' && suspectWhisperResult(speech, extraction);
   if (speech.provider !== 'groq:whisper-large-v3-turbo' ||
     (!extraction.items.some((item) => item.rate === null && item.price_basis !== 'budget' && item.price_basis !== 'line_total') &&
-      !needsCatalogRecovery && !needsEmptyCatalogComparison && sample.source !== 'call' && !suspectPrimary)) return unchanged;
+      !needsCatalogRecovery && !needsEmptyCatalogComparison && !suspectPrimary)) return unchanged;
   try {
     const alternateSpeech = await backup.transcribe(sample, keyterms);
     const alternate = normalizeMarketExtraction(await extract(alternateSpeech.transcript), alternateSpeech.transcript);
     const withAlternative = { ...unchanged, alternativeSpeech: alternateSpeech, alternativeExtraction: alternate };
     const alternateMatched = matchExtraction(alternate, alternateSpeech.transcript, products, contacts);
     if (firstMatched.retailer_contact_id && firstMatched.retailer_contact_id !== alternateMatched.retailer_contact_id) return withAlternative;
-    const alternateHasCompleteEvidence = alternate.items.every((item) => item.product_name && item.quantity !== null &&
+    const completeEvidence = alternate.items.map((item) => Boolean(item.product_name && item.quantity !== null &&
       item.quantity > 0 && item.unit_name && item.rate !== null && item.rate_unit &&
       (!item.price_basis || item.price_basis === 'per_unit') && !item.ambiguous &&
       item.evidence && normal(alternateSpeech.transcript).includes(normal(item.evidence)) &&
       normal(alternateSpeech.transcript).includes(normal(item.product_name)) &&
       /(?:₹|रुप|रूप|rupee|rupay|\brs\b|\binr\b)/iu.test(item.evidence) &&
       (item.evidence.match(/\d+(?:[.,]\d+)?/g)?.some((value) => Number(value.replace(',', '.')) === item.rate) ?? true) &&
-      !/(?:कुल|total|सभी के)/iu.test(item.evidence));
-    if (suspectPrimary && alternate.items.length > 0 && alternateHasCompleteEvidence &&
-      !alternate.items.some((item) => item.confidence < 0.6)) {
+      !/(?:कुल|total|सभी के)/iu.test(item.evidence)));
+    const alternateHasCompleteEvidence = completeEvidence.every(Boolean);
+    const safeAlternateItems = completeEvidence.filter(Boolean).length;
+    const primaryBudgetConflict = extraction.items.some((item) => item.price_basis === 'budget' || item.price_basis === 'line_total');
+    if (suspectPrimary && !primaryBudgetConflict && alternate.items.length > 0 &&
+      safeAlternateItems >= Math.max(1, Math.ceil(alternate.items.length * 0.65)) &&
+      alternate.items.every((item, index) => !completeEvidence[index] || item.confidence >= 0.6)) {
       return { speech: alternateSpeech, extraction: alternate, recoveredRateIndices: [], recoveredProductIndices: [],
         replacedByBackupIndices: alternate.items.map((_, index) => index),
-        alternativeSpeech: speech, alternativeExtraction: extraction };
+        alternativeSpeech: speech, alternativeExtraction: extraction, backupWarning: null };
     }
     const firstIncomplete = extraction.items.length > 0 && extraction.items.some((item, index) =>
       item.rate === null || item.quantity === null || !item.product_name || !item.unit_name || item.ambiguous ||
       firstMatched.lines[index]?.quantity_milli === null || firstMatched.lines[index]?.rate_paise === null);
-    const primaryBudgetConflict = extraction.items.some((item) => item.price_basis === 'budget' || item.price_basis === 'line_total');
     const knownPricesAgree = extraction.items.filter((item) => item.rate !== null && item.quantity !== null).every((item) =>
       alternate.items.some((candidate) => candidate.rate === item.rate && candidate.quantity === item.quantity));
     const knownCatalogProductsAgree = firstMatched.lines.filter((line) => line.product_id).every((line) =>
@@ -242,7 +254,7 @@ export async function recoverVoiceFieldsWithBackup(sample: AudioSample, keyterms
         recoveredRateIndices: sameCount ? allIndices.filter((index) => extraction.items[index]!.rate === null) : [],
         recoveredProductIndices: sameCount ? allIndices.filter((index) =>
           normal(extraction.items[index]!.product_name) !== normal(alternate.items[index]!.product_name)) : [],
-        replacedByBackupIndices: allIndices, alternativeSpeech: speech, alternativeExtraction: extraction };
+        replacedByBackupIndices: allIndices, alternativeSpeech: speech, alternativeExtraction: extraction, backupWarning: null };
     }
     if (alternate.items.length !== extraction.items.length) return withAlternative;
     const recoveredRateIndices: number[] = [];
@@ -272,8 +284,10 @@ export async function recoverVoiceFieldsWithBackup(sample: AudioSample, keyterms
     if (!recoveredRateIndices.length && !recoveredProductIndices.length && !recoveredUnit) return withAlternative;
     return { speech: alternateSpeech, extraction: alternate, recoveredRateIndices, recoveredProductIndices,
       replacedByBackupIndices: [] as number[],
-      alternativeSpeech: speech, alternativeExtraction: extraction };
-  } catch { return unchanged; }
+      alternativeSpeech: speech, alternativeExtraction: extraction, backupWarning: null };
+  } catch {
+    return { ...unchanged, backupWarning: 'Second transcription was unavailable. Verify all product names and prices against the call audio.' };
+  }
 }
 
 const nullableString = { type: ['string', 'null'] };
