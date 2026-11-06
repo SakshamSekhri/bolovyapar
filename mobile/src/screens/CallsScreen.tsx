@@ -3,7 +3,7 @@ import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { requestRecordingPermissionsAsync } from 'expo-audio';
 import { StatusBar } from 'expo-status-bar';
-import { Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Defs, LinearGradient, Line, Path, Rect, Stop } from 'react-native-svg';
 import type { RootStackParams } from '../../App';
@@ -13,7 +13,8 @@ import { AppCard } from '../components/AppCard';
 import { AppField } from '../components/AppField';
 import { Screen } from '../components/Screen';
 import { callsApi, type Call } from '../services/callsApi';
-import { joinAudioCall, type CallAudio, type CallCaption } from '../services/callAudio';
+import { joinAudioCall, startOutgoingTone, stopOutgoingTone,
+  type AudioRouteState, type CallAudio, type CallCaption } from '../services/callAudio';
 import { colors, spacing, type } from '../theme/tokens';
 import { Notice, SectionTitle } from './CommerceCommon';
 
@@ -39,7 +40,9 @@ export function CallsScreen({ route, navigation }: Props) {
   const [speakerOn, setSpeakerOn] = useState(false);
   const [bluetoothOn, setBluetoothOn] = useState(false);
   const [routeBusy, setRouteBusy] = useState(false);
+  const [audioRoute, setAudioRoute] = useState<AudioRouteState>({ current: 'unknown', available: [] });
   const [inCall, setInCall] = useState(false);
+  const [ending, setEnding] = useState(false);
   const [talking, setTalking] = useState<string | null>(null);
   const [captions, setCaptions] = useState<CallCaption[]>([]);
   const [callTarget, setCallTarget] = useState<{ id: string; name: string } | null>(null);
@@ -48,11 +51,9 @@ export function CallsScreen({ route, navigation }: Props) {
   const [captionsChoice, setCaptionsChoice] = useState(false);
   const [callDetailsOpen, setCallDetailsOpen] = useState(false);
   const entrance = useRef(new Animated.Value(0)).current;
-  const muteScale = useRef(new Animated.Value(1)).current;
-  const speakerScale = useRef(new Animated.Value(1)).current;
-  const bluetoothScale = useRef(new Animated.Value(1)).current;
-  const endScale = useRef(new Animated.Value(1)).current;
+  const pulse = useRef(new Animated.Value(1)).current;
   const audio = useRef<CallAudio | null>(null);
+  const endingRef = useRef(false);
   const liveRef = useRef(false);
   const ringingRef = useRef(false);
   liveRef.current = inCall;
@@ -63,7 +64,7 @@ export function CallsScreen({ route, navigation }: Props) {
   ringingRef.current = selected?.status === 'ringing';
 
   const refresh = useCallback(async () => {
-    if (!session || refreshing.current) return;
+    if (!session || refreshing.current || endingRef.current) return;
     refreshing.current = true;
     try {
       const result = await callsApi.list(session.access_token);
@@ -122,10 +123,39 @@ export function CallsScreen({ route, navigation }: Props) {
   }, [selected]);
   useEffect(() => () => { if (audio.current) void audio.current.leave(); }, []);
   useEffect(() => {
-    if (!inCall) { entrance.setValue(0); return; }
+    if (supplier && selected?.status === 'ringing') void startOutgoingTone().catch(() => {});
+    else void stopOutgoingTone().catch(() => {});
+    return () => { void stopOutgoingTone().catch(() => {}); };
+  }, [supplier, selected?.id, selected?.status]);
+  useEffect(() => {
+    if (!inCall) return;
+    let mounted = true;
+    const syncRoute = () => { void audio.current?.getAudioRoute().then((state) => {
+      if (!mounted) return;
+      setAudioRoute(state);
+      setSpeakerOn(state.current === 'speaker');
+      setBluetoothOn(state.current === 'bluetooth');
+    }).catch(() => {}); };
+    syncRoute();
+    const timer = setInterval(syncRoute, 3000);
+    return () => { mounted = false; clearInterval(timer); };
+  }, [inCall]);
+  useEffect(() => {
+    if (!inCall && !(supplier && selected?.status === 'ringing')) { entrance.setValue(0); return; }
     Animated.timing(entrance, { toValue: 1, duration: 320, useNativeDriver: true }).start();
-  }, [inCall, entrance]);
-  useEffect(() => { navigation.setOptions({ headerShown: !inCall }); }, [inCall, navigation]);
+  }, [inCall, supplier, selected?.status, entrance]);
+  useEffect(() => {
+    if (!(supplier && selected?.status === 'ringing')) { pulse.setValue(1); return; }
+    const loop = Animated.loop(Animated.sequence([
+      Animated.timing(pulse, { toValue: 1.08, duration: 900, useNativeDriver: true }),
+      Animated.timing(pulse, { toValue: 1, duration: 900, useNativeDriver: true })
+    ]));
+    loop.start();
+    return () => loop.stop();
+  }, [supplier, selected?.status, pulse]);
+  useEffect(() => { navigation.setOptions({ headerShown: !inCall && selected?.status !== 'active' &&
+    !(supplier && selected?.status === 'ringing') }); },
+    [inCall, supplier, selected?.status, navigation]);
 
   async function action(work: () => Promise<void>) {
     setBusy(true); setError(null); setNotice(null);
@@ -141,13 +171,46 @@ export function CallsScreen({ route, navigation }: Props) {
     const { token, url } = route.params?.callId === callId && route.params.join
       ? route.params.join : await callsApi.joinToken(session.access_token, callId);
     setAudioState('Connecting…');
+    const caller = supplier ? selected?.retailer_name ?? 'Retailer' : selected?.supplier_name ?? 'Supplier';
     audio.current = await joinAudioCall(url, token, setAudioState, setTalking, (caption) => {
       setCaptions((current) => [...current.filter((item) => item.id !== caption.id), caption].slice(-12));
-    });
-    setCaptions([]); setInCall(true); setSpeakerOn(false); setBluetoothOn(false);
+    }, callId, caller);
+    const initialRoute = await audio.current.getAudioRoute().catch(() => ({ current: 'unknown' as const, available: [] }));
+    setAudioRoute(initialRoute);
+    setCaptions([]); setInCall(true); setMuted(false);
+    setSpeakerOn(initialRoute.current === 'speaker'); setBluetoothOn(initialRoute.current === 'bluetooth');
   }
-  function pressScale(value: Animated.Value, pressed: boolean) {
-    Animated.spring(value, { toValue: pressed ? 0.92 : 1, speed: 32, bounciness: 7, useNativeDriver: true }).start();
+
+  async function endSelectedCall() {
+    if (!session || !selected || endingRef.current) return;
+    endingRef.current = true;
+    setEnding(true);
+    setError(null);
+    const callId = selected.id;
+    const current = audio.current;
+    audio.current = null;
+    setInCall(false); setAudioState('Disconnected'); setTalking(null);
+    setSpeakerOn(false); setBluetoothOn(false);
+    setCalls((items) => items.map((item) => item.id === callId ? {
+      ...item, status: item.status === 'ringing' ? 'missed' : 'ended', ended_at: new Date().toISOString()
+    } : item));
+    void stopOutgoingTone().catch(() => {});
+    const [remote, local] = await Promise.allSettled([
+      callsApi.end(session.access_token, callId), current?.leave() ?? Promise.resolve()
+    ]);
+    endingRef.current = false;
+    setEnding(false);
+    await refresh();
+    if (remote.status === 'rejected') {
+      try {
+        const { call } = await callsApi.get(session.access_token, callId);
+        setCalls((items) => items.map((item) => item.id === callId ? call : item));
+        if (['ringing', 'active'].includes(call.status))
+          setError('Audio stopped here, but the server did not confirm the call ended. Tap End call again.');
+      } catch { setError('Audio stopped here. Reopen Calls to check whether the other person disconnected.'); }
+    } else if (local.status === 'rejected') {
+      setError('The call ended, but Android audio did not close cleanly. Reopen the app before another call.');
+    }
   }
 
   const ownConsent = selected ? (supplier ? selected.supplier_consent_at : selected.retailer_consent_at) : null;
@@ -155,19 +218,61 @@ export function CallsScreen({ route, navigation }: Props) {
   const ownCaptionsConsent = selected ? (supplier ? selected.supplier_captions_consent_at : selected.retailer_captions_consent_at) : null;
   const otherCaptionsConsent = selected ? (supplier ? selected.retailer_captions_consent_at : selected.supplier_captions_consent_at) : null;
   const active = selected && ['ringing','active'].includes(selected.status);
+  if (selected?.status === 'ringing' && supplier && !ending) return <SafeAreaView style={styles.fullCall} edges={['top', 'bottom']}>
+    <StatusBar style="light" />
+    <CallBackdrop />
+    <Animated.View style={[styles.phoneLayout, { opacity: entrance }]}>
+      <Text style={styles.phoneEyebrow}>BOLOVYAPAR AUDIO</Text>
+      <View style={styles.outgoingCenter}>
+        <Animated.View style={[styles.callAvatar, { transform: [{ scale: pulse }] }]}>
+          <Text style={styles.callAvatarText}>{initials(selected.retailer_name)}</Text>
+        </Animated.View>
+        <Text style={styles.phoneName} numberOfLines={2}>{selected.retailer_name}</Text>
+        <Text style={styles.phoneState}>Calling…</Text>
+        <Text style={styles.outgoingHint}>Waiting for the retailer to answer</Text>
+      </View>
+      <Pressable accessibilityRole="button" accessibilityLabel="Cancel call" disabled={ending}
+        onPress={() => void endSelectedCall()} style={({ pressed }) => [styles.endButton, pressed && styles.buttonPressed]}>
+        <CallIcon kind="end" /><Text style={styles.endButtonText}>Cancel call</Text>
+      </Pressable>
+    </Animated.View>
+  </SafeAreaView>;
+  if (selected?.status === 'active' && !inCall && !ending) return <SafeAreaView style={styles.fullCall} edges={['top', 'bottom']}>
+    <StatusBar style="light" />
+    <CallBackdrop />
+    <View style={styles.phoneLayout}>
+      <Text style={styles.phoneEyebrow}>BOLOVYAPAR AUDIO</Text>
+      <View style={styles.outgoingCenter}>
+        <View style={styles.callAvatar}><Text style={styles.callAvatarText}>
+          {initials(supplier ? selected.retailer_name : selected.supplier_name)}</Text></View>
+        <Text style={styles.phoneName} numberOfLines={2}>
+          {supplier ? selected.retailer_name : selected.supplier_name}</Text>
+        {audioState === 'Connecting…' ? <ActivityIndicator color="#FFFFFF" /> : null}
+        <Text style={styles.phoneState}>{audioState === 'Connecting…' ? 'Connecting audio…' : audioState}</Text>
+        {error ? <Text accessibilityRole="alert" style={styles.liveError}>{error}</Text> : null}
+        {audioState !== 'Connecting…' ? <Pressable accessibilityRole="button" accessibilityLabel="Retry audio"
+          onPress={() => void connect(selected.id).catch((cause) => setError(message(cause)))}
+          style={({ pressed }) => [styles.retryButton, pressed && styles.buttonPressed]}>
+          <Text style={styles.retryButtonText}>Retry audio</Text>
+        </Pressable> : null}
+      </View>
+      <Pressable accessibilityRole="button" accessibilityLabel="End call" disabled={ending}
+        onPress={() => void endSelectedCall()} style={({ pressed }) => [styles.endButton, pressed && styles.buttonPressed]}>
+        <CallIcon kind="end" /><Text style={styles.endButtonText}>End call</Text>
+      </Pressable>
+    </View>
+  </SafeAreaView>;
   if (selected?.status === 'active' && inCall && audio.current) return <SafeAreaView style={styles.fullCall} edges={['top', 'bottom']}>
     <StatusBar style="light" />
-    <Svg width="100%" height="100%" style={StyleSheet.absoluteFill}>
-      <Defs><LinearGradient id="callBackground" x1="0" y1="0" x2="0" y2="1">
-        <Stop offset="0" stopColor="#150E20" /><Stop offset="0.52" stopColor="#39304D" />
-        <Stop offset="1" stopColor="#777B92" />
-      </LinearGradient></Defs>
-      <Rect width="100%" height="100%" fill="url(#callBackground)" />
-    </Svg>
+    <CallBackdrop />
     <Animated.View style={[styles.phoneLayout, { opacity: entrance, transform: [{ translateY: entrance.interpolate({ inputRange: [0, 1], outputRange: [20, 0] }) }] }]}>
       <Text style={styles.phoneEyebrow}>BOLOVYAPAR AUDIO · <CallTimer answeredAt={selected.answered_at} /></Text>
-      <Text style={styles.phoneName}>{supplier ? selected.retailer_name : selected.supplier_name}</Text>
+      <View style={styles.callAvatarSmall}><Text style={styles.callAvatarText}>
+        {initials(supplier ? selected.retailer_name : selected.supplier_name)}</Text></View>
+      <Text style={styles.phoneName} numberOfLines={2} adjustsFontSizeToFit>
+        {supplier ? selected.retailer_name : selected.supplier_name}</Text>
       <Text style={styles.phoneState}>{talking ? `${talking} is speaking` : audioState}</Text>
+      <Text style={styles.routeStatus}>Audio: {routeLabel(audioRoute.current)}</Text>
       <ScrollView style={styles.phoneMiddle} contentContainerStyle={styles.phoneMiddleContent}>
         {error ? <Text accessibilityRole="alert" style={styles.liveError}>{error}</Text> : null}
         <View style={styles.phonePanel}>
@@ -200,43 +305,59 @@ export function CallsScreen({ route, navigation }: Props) {
         {selected.recording_status === 'recording' ? <Text style={styles.phoneRecording}>● Recording with both speakers' consent</Text> : null}
       </ScrollView>
       <View style={styles.phoneControls}>
-        <Animated.View style={[styles.phoneControl, { transform: [{ scale: muteScale }] }]}><Pressable accessibilityRole="button" accessibilityLabel={muted ? 'Unmute microphone' : 'Mute microphone'}
-          accessibilityState={{ selected: muted }} disabled={busy} style={styles.phoneControl}
-          onPressIn={() => pressScale(muteScale, true)} onPressOut={() => pressScale(muteScale, false)}
-          onPress={() => { const next = !muted; setMuted(next); void audio.current?.mute(next).catch((cause) => { setMuted(!next); setError(message(cause)); }); }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={muted ? 'Unmute microphone' : 'Mute microphone'}
+          accessibilityState={{ selected: muted }} disabled={ending} style={({ pressed }) => [styles.phoneControl, pressed && styles.buttonPressed]}
+          onPress={() => { const current = audio.current; if (!current) return;
+            const next = !muted; setMuted(next);
+            void current.mute(next).catch((cause) => { setMuted(!next); setError(message(cause)); }); }}>
           <View style={[styles.phoneControlCircle, muted && styles.phoneControlSelected]}><CallIcon kind="mic" active={muted} /></View>
           <Text style={styles.phoneControlLabel}>{muted ? 'Unmute' : 'Mute'}</Text>
-        </Pressable></Animated.View>
-        <Animated.View style={[styles.phoneControl, { transform: [{ scale: speakerScale }] }]}><Pressable accessibilityRole="button" accessibilityLabel={speakerOn ? 'Turn speaker off' : 'Turn speaker on'}
-          accessibilityState={{ selected: speakerOn }} disabled={busy || routeBusy || !audio.current.supportsSpeaker} style={styles.phoneControl}
-          onPressIn={() => pressScale(speakerScale, true)} onPressOut={() => pressScale(speakerScale, false)}
-          onPress={() => { const callAudio = audio.current; if (!callAudio) return;
-            const next = !speakerOn; setRouteBusy(true);
-            void callAudio.setSpeaker(next).then(() => { setSpeakerOn(next); setBluetoothOn(false); })
-              .catch((cause) => setError(message(cause))).finally(() => setRouteBusy(false)); }}>
-          <View style={[styles.phoneControlCircle, speakerOn && styles.phoneControlSelected]}><CallIcon kind="speaker" active={speakerOn} /></View>
-          <Text style={styles.phoneControlLabel}>Speaker {speakerOn ? 'on' : 'off'}</Text>
-        </Pressable></Animated.View>
-        <Animated.View style={[styles.phoneControl, { transform: [{ scale: bluetoothScale }] }]}><Pressable accessibilityRole="button" accessibilityLabel={bluetoothOn ? 'Turn Bluetooth audio off' : 'Use Bluetooth audio'}
-          accessibilityState={{ selected: bluetoothOn, disabled: !audio.current.supportsBluetooth }}
-          disabled={busy || routeBusy || !audio.current.supportsBluetooth} style={styles.phoneControl}
-          onPressIn={() => pressScale(bluetoothScale, true)} onPressOut={() => pressScale(bluetoothScale, false)}
-          onPress={() => { const callAudio = audio.current; if (!callAudio) return;
-            const next = !bluetoothOn; setRouteBusy(true);
-            void callAudio.setBluetooth(next).then(() => { setBluetoothOn(next); setSpeakerOn(false); })
-              .catch((cause) => setError(message(cause))).finally(() => setRouteBusy(false)); }}>
-          <View style={[styles.phoneControlCircle, bluetoothOn && styles.phoneControlSelected, !audio.current.supportsBluetooth && styles.phoneControlDisabled]}><CallIcon kind="bluetooth" active={bluetoothOn} /></View>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Use earpiece"
+          accessibilityState={{ selected: audioRoute.current === 'earpiece', disabled: routeBusy }}
+          disabled={ending || routeBusy}
+          style={({ pressed }) => [styles.phoneControl, pressed && styles.buttonPressed]}
+          onPress={() => { const current = audio.current; if (!current) return;
+            setRouteBusy(true); setError(null);
+            void current.setSpeaker(false).then(() => current.getAudioRoute()).then((state) => {
+              setAudioRoute(state); setSpeakerOn(state.current === 'speaker'); setBluetoothOn(state.current === 'bluetooth');
+              if (state.current !== 'earpiece') setError('Could not switch to earpiece. Try again.');
+            }).catch((cause) => setError(message(cause))).finally(() => setRouteBusy(false)); }}>
+          <View style={[styles.phoneControlCircle, audioRoute.current === 'earpiece' && styles.phoneControlSelected]}>
+            <CallIcon kind="earpiece" active={audioRoute.current === 'earpiece'} /></View>
+          <Text style={styles.phoneControlLabel}>Earpiece</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="Use speaker"
+          accessibilityState={{ selected: speakerOn, disabled: routeBusy }} disabled={ending || routeBusy}
+          style={({ pressed }) => [styles.phoneControl, pressed && styles.buttonPressed]}
+          onPress={() => { const current = audio.current; if (!current) return;
+            setRouteBusy(true); setError(null);
+            void current.setSpeaker(true).then(() => current.getAudioRoute()).then((state) => {
+              setAudioRoute(state); setBluetoothOn(state.current === 'bluetooth'); setSpeakerOn(state.current === 'speaker');
+              if (state.current !== 'speaker') setError('Could not switch to speaker. Try again.');
+            }).catch((cause) => setError(message(cause))).finally(() => setRouteBusy(false)); }}>
+          <View style={[styles.phoneControlCircle, speakerOn && styles.phoneControlSelected]}>
+            <CallIcon kind="speaker" active={speakerOn} /></View>
+          <Text style={styles.phoneControlLabel}>Speaker</Text>
+        </Pressable>
+        {audioRoute.available.includes('bluetooth') ? <Pressable accessibilityRole="button" accessibilityLabel="Use Bluetooth audio"
+          accessibilityState={{ selected: bluetoothOn, disabled: routeBusy }} disabled={ending || routeBusy}
+          style={({ pressed }) => [styles.phoneControl, pressed && styles.buttonPressed]}
+          onPress={() => { const current = audio.current; if (!current) return;
+            setRouteBusy(true); setError(null);
+            void current.setBluetooth(true).then(() => current.getAudioRoute()).then((state) => {
+              setAudioRoute(state); setBluetoothOn(state.current === 'bluetooth'); setSpeakerOn(state.current === 'speaker');
+              if (state.current !== 'bluetooth') setError('Could not switch to Bluetooth. Try again.');
+            }).catch((cause) => setError(message(cause))).finally(() => setRouteBusy(false)); }}>
+          <View style={[styles.phoneControlCircle, bluetoothOn && styles.phoneControlSelected]}>
+            <CallIcon kind="bluetooth" active={bluetoothOn} /></View>
           <Text style={styles.phoneControlLabel}>Bluetooth</Text>
-        </Pressable></Animated.View>
+        </Pressable> : null}
       </View>
-      <Animated.View style={{ transform: [{ scale: endScale }] }}><Pressable accessibilityRole="button" accessibilityLabel="End call" style={styles.phoneEnd}
-        onPressIn={() => pressScale(endScale, true)} onPressOut={() => pressScale(endScale, false)}
-        disabled={busy} onPress={() => void action(async () => {
-          if (!session) return;
-          await callsApi.end(session.access_token, selected.id);
-          if (audio.current) { const current = audio.current; audio.current = null; await current.leave(); }
-          setAudioState('Disconnected'); setInCall(false); setSpeakerOn(false); setBluetoothOn(false); setTalking(null);
-        })}><CallIcon kind="end" /></Pressable></Animated.View>
+      <Pressable accessibilityRole="button" accessibilityLabel="End call" disabled={ending}
+        onPress={() => void endSelectedCall()} style={({ pressed }) => [styles.endButton, pressed && styles.buttonPressed]}>
+        <CallIcon kind="end" /><Text style={styles.endButtonText}>{ending ? 'Ending…' : 'End call'}</Text>
+      </Pressable>
     </Animated.View>
   </SafeAreaView>;
 
@@ -272,10 +393,13 @@ export function CallsScreen({ route, navigation }: Props) {
       <View style={styles.actions}>
         <AppButton title="Place call" disabled={!callConsent || busy} onPress={() => void action(async () => {
           if (!session) return;
-          const { call } = await callsApi.create(session.access_token, callTarget.id, {
-            call_consent: true, recording_consent: recordingChoice, captions_consent: captionsChoice });
-          setCalls((current) => [call, ...current]); setSelectedId(call.id); setCallTarget(null);
-          setNotice('Ringing. Wait for the retailer to accept.');
+          await startOutgoingTone().catch(() => {});
+          try {
+            const { call } = await callsApi.create(session.access_token, callTarget.id, {
+              call_consent: true, recording_consent: recordingChoice, captions_consent: captionsChoice });
+            setCalls((current) => [call, ...current]); setSelectedId(call.id); setCallTarget(null);
+            setNotice('Ringing. Wait for the retailer to accept.');
+          } catch (cause) { await stopOutgoingTone().catch(() => {}); throw cause; }
         })} />
         <AppButton title="Cancel" variant="secondary" onPress={() => setCallTarget(null)} />
       </View>
@@ -326,11 +450,8 @@ export function CallsScreen({ route, navigation }: Props) {
           <Text accessibilityRole="alert" style={styles.recording}>● Recording {selected.recording_status === 'starting' ? 'starting' : 'in progress'}</Text> : null}
         {selected.recording_status === 'failed' ? <Text style={styles.warning}>{selected.recording_error ?? 'Recording failed'}. You can use a voice memo after the call.</Text> : null}
       </View> : null}
-      {active ? <AppButton title="End call" variant="secondary" disabled={busy} onPress={() => void action(async () => {
-        if (!session) return;
-        await callsApi.end(session.access_token, selected.id);
-        if (audio.current) { const current = audio.current; audio.current = null; await current.leave(); setAudioState('Disconnected'); }
-      })} /> : null}
+      {active ? <AppButton title={ending ? 'Ending call…' : 'End call'} variant="secondary"
+        disabled={ending} onPress={() => void endSelectedCall()} /> : null}
       {selected.recording_status === 'processing' ? <Text style={styles.body}>Processing the call into an order draft…</Text> : null}
       {selected.status === 'ended' && selected.recording_status === 'failed' ?
         <Text style={styles.warning}>{selected.recording_error ?? 'Call draft processing failed'}. You can create a voice memo order instead.</Text> : null}
@@ -361,6 +482,25 @@ export function CallsScreen({ route, navigation }: Props) {
   </Screen>;
 }
 
+function CallBackdrop() {
+  return <Svg width="100%" height="100%" style={StyleSheet.absoluteFill}>
+    <Defs><LinearGradient id="callBackground" x1="0" y1="0" x2="0" y2="1">
+      <Stop offset="0" stopColor="#161425" /><Stop offset="0.58" stopColor="#35344E" />
+      <Stop offset="1" stopColor="#646B85" />
+    </LinearGradient></Defs>
+    <Rect width="100%" height="100%" fill="url(#callBackground)" />
+  </Svg>;
+}
+
+function initials(name: string) {
+  return name.trim().split(/\s+/).slice(0, 2).map((part) => part[0]?.toLocaleUpperCase() ?? '').join('') || 'BV';
+}
+
+function routeLabel(route: AudioRouteState['current']) {
+  return { earpiece: 'Earpiece', speaker: 'Speaker', headset: 'Wired headset',
+    bluetooth: 'Bluetooth', unknown: 'Phone audio' }[route];
+}
+
 function CallTimer({ answeredAt }: { answeredAt: string | null }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -383,7 +523,7 @@ function ConsentOption({ label, checked, disabled, onPress }: {
   </Pressable>;
 }
 
-function CallIcon({ kind, active = false }: { kind: 'mic' | 'speaker' | 'bluetooth' | 'end'; active?: boolean }) {
+function CallIcon({ kind, active = false }: { kind: 'mic' | 'earpiece' | 'speaker' | 'bluetooth' | 'end'; active?: boolean }) {
   const stroke = active ? '#241C34' : '#FFFFFF';
   if (kind === 'end') return <Svg width={34} height={34} viewBox="0 0 32 32">
     <Path d="M4 20c7-6 17-6 24 0l-3 6-5-2v-4a17 17 0 0 0-8 0v4l-5 2z"
@@ -394,7 +534,8 @@ function CallIcon({ kind, active = false }: { kind: 'mic' | 'speaker' | 'bluetoo
       <Rect x={11} y={4} width={8} height={14} rx={4} fill="none" stroke={stroke} strokeWidth={2.2} />
       <Path d="M7 14a8 8 0 0 0 16 0M15 22v4M11 26h8" fill="none" stroke={stroke} strokeWidth={2.2} strokeLinecap="round" />
       {active ? <Line x1={5} y1={5} x2={25} y2={25} stroke={stroke} strokeWidth={2.2} /> : null}
-    </> : kind === 'speaker' ? <>
+    </> : kind === 'earpiece' ? <Path d="M7 4c-1 0-2 1-2 2 0 10 9 19 19 19 1 0 2-1 2-2v-4l-6-2-2 3c-3-1-6-4-7-7l3-2-2-6H7z"
+      fill="none" stroke={stroke} strokeWidth={2} strokeLinejoin="round" /> : kind === 'speaker' ? <>
       <Path d="M5 12h5l7-6v18l-7-6H5z" fill="none" stroke={stroke} strokeWidth={2.2} strokeLinejoin="round" />
       <Path d="M21 10a7 7 0 0 1 0 10M24 7a11 11 0 0 1 0 16" fill="none" stroke={stroke} strokeWidth={2.2} strokeLinecap="round" />
     </> : <Path d="M15 3v24l8-7-16-12m0 14L23 9l-8-6" fill="none" stroke={stroke} strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" />}
@@ -404,13 +545,22 @@ function CallIcon({ kind, active = false }: { kind: 'mic' | 'speaker' | 'bluetoo
 const styles = StyleSheet.create({
   fullCall: { flex: 1, backgroundColor: '#171021' },
   phoneLayout: { flex: 1, alignSelf: 'center', width: '100%', maxWidth: 540,
-    paddingHorizontal: spacing.xl, paddingTop: spacing.lg, paddingBottom: spacing.md },
-  phoneEyebrow: { color: '#E3DCEB', fontSize: type.label, fontWeight: '700', letterSpacing: 1.5, textAlign: 'center' },
-  phoneName: { color: '#FFFFFF', fontSize: 33, fontWeight: '700', textAlign: 'center', marginTop: spacing.xl },
-  phoneState: { color: '#E5E0EB', fontSize: type.body, textAlign: 'center', marginTop: spacing.sm },
-  phoneMiddle: { flex: 1, marginTop: spacing.xl, marginBottom: spacing.lg },
-  phoneMiddleContent: { flexGrow: 1, justifyContent: 'flex-end', gap: spacing.md, paddingBottom: spacing.sm },
-  phonePanel: { padding: spacing.lg, borderRadius: 22, backgroundColor: 'rgba(24, 18, 38, 0.7)', gap: spacing.sm },
+    paddingHorizontal: spacing.lg, paddingTop: spacing.md, paddingBottom: spacing.md },
+  phoneEyebrow: { color: '#E3DCEB', fontSize: type.label, fontWeight: '700', letterSpacing: 1.2, textAlign: 'center' },
+  callAvatar: { width: 106, height: 106, borderRadius: 53, backgroundColor: 'rgba(236, 229, 248, 0.18)',
+    borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.32)', alignItems: 'center', justifyContent: 'center' },
+  callAvatarSmall: { width: 66, height: 66, borderRadius: 33, alignSelf: 'center', marginTop: spacing.lg,
+    backgroundColor: 'rgba(236, 229, 248, 0.18)', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.28)',
+    alignItems: 'center', justifyContent: 'center' },
+  callAvatarText: { color: '#FFFFFF', fontSize: 30, fontWeight: '700' },
+  outgoingCenter: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.md },
+  outgoingHint: { color: '#D9D8E6', fontSize: type.body, textAlign: 'center' },
+  phoneName: { color: '#FFFFFF', fontSize: 30, fontWeight: '700', textAlign: 'center', marginTop: spacing.md },
+  phoneState: { color: '#E5E0EB', fontSize: type.body, textAlign: 'center', marginTop: spacing.xs },
+  routeStatus: { color: '#F0E9F5', fontSize: type.label, fontWeight: '600', textAlign: 'center', marginTop: spacing.sm },
+  phoneMiddle: { flex: 1, marginTop: spacing.md, marginBottom: spacing.md },
+  phoneMiddleContent: { gap: spacing.md, paddingBottom: spacing.sm },
+  phonePanel: { padding: spacing.md, borderRadius: 20, backgroundColor: 'rgba(18, 17, 33, 0.66)', gap: spacing.sm },
   phonePanelTitle: { color: '#FFFFFF', fontSize: type.heading, fontWeight: '700' },
   phoneCaptionLine: { borderTopWidth: 1, borderColor: '#857E95', paddingTop: spacing.sm, gap: spacing.xs },
   phoneSpeaker: { color: '#EBCFE9', fontSize: type.label, fontWeight: '800' },
@@ -421,14 +571,22 @@ const styles = StyleSheet.create({
   phoneDetailToggle: { alignSelf: 'center', paddingVertical: spacing.sm, paddingHorizontal: spacing.md },
   phoneDetailToggleText: { color: '#FFFFFF', fontSize: type.label, textDecorationLine: 'underline' },
   phoneRecording: { color: '#FFCAC7', fontSize: type.label, textAlign: 'center', fontWeight: '700' },
-  phoneControls: { flexDirection: 'row', justifyContent: 'space-evenly', gap: spacing.sm, marginBottom: spacing.lg },
-  phoneControl: { flex: 1, alignItems: 'center', gap: spacing.xs },
-  phoneControlCircle: { width: 72, height: 72, borderRadius: 36, alignItems: 'center', justifyContent: 'center',
+  phoneControls: { flexDirection: 'row', justifyContent: 'space-evenly', gap: spacing.xs, marginBottom: spacing.md },
+  phoneControl: { flex: 1, alignItems: 'center', justifyContent: 'center', minHeight: 102, gap: spacing.xs },
+  phoneControlCircle: { width: 60, height: 60, borderRadius: 30, alignItems: 'center', justifyContent: 'center',
     backgroundColor: 'rgba(29, 26, 45, 0.48)' },
   phoneControlSelected: { backgroundColor: '#D9D4E0' },
   phoneControlDisabled: { opacity: 0.42 },
   phoneControlIcon: { color: '#FFFFFF', fontSize: 31, fontWeight: '700' },
   phoneControlLabel: { color: '#FFFFFF', fontSize: type.label, textAlign: 'center' },
+  buttonPressed: { opacity: 0.76, transform: [{ scale: 0.96 }] },
+  endButton: { minWidth: 174, height: 62, borderRadius: 31, alignSelf: 'center', alignItems: 'center',
+    justifyContent: 'center', flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg,
+    backgroundColor: '#DC4647' },
+  endButtonText: { color: '#FFFFFF', fontSize: type.body, fontWeight: '700' },
+  retryButton: { borderWidth: 1, borderColor: '#D9D8E6', paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm, borderRadius: 22 },
+  retryButtonText: { color: '#FFFFFF', fontSize: type.body, fontWeight: '700' },
   phoneEnd: { width: 78, height: 78, borderRadius: 39, alignSelf: 'center', alignItems: 'center',
     justifyContent: 'center', backgroundColor: '#DB3838' },
   phoneEndIcon: { color: '#FFFFFF', fontSize: 40, transform: [{ rotate: '135deg' }] },

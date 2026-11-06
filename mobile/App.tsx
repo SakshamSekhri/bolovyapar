@@ -55,6 +55,7 @@ function AppNavigator() {
   const { session, account, loading, error, recoveryMode, refreshAccount } = useAuth();
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
   const [pendingCallAction, setPendingCallAction] = useState<{ id: string; action: 'accept' | 'decline'; caller: string; recording: boolean; captions: boolean } | null>(null);
+  const [pendingOpenCallId, setPendingOpenCallId] = useState<string | null>(null);
   const [readyCall, setReadyCall] = useState<{ id: string; autoJoin: boolean; call?: Call; join?: { token: string; url: string } } | null>(null);
   const [callTransitionError, setCallTransitionError] = useState<string | null>(null);
   const [initialUrlChecked, setInitialUrlChecked] = useState(Platform.OS === 'web');
@@ -98,6 +99,10 @@ function AppNavigator() {
           setCallTransitionError(null);
           setPendingCallAction({ id: callId, action, caller: (parsed.searchParams.get('caller') ?? 'Your caller').slice(0, 80),
             recording: parsed.searchParams.get('recording') === 'true', captions: parsed.searchParams.get('captions') === 'true' });
+          return;
+        }
+        if (/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(callId) && action === 'open') {
+          setPendingOpenCallId(callId);
           return;
         }
       } catch { /* Ignore links that are not app URLs. */ }
@@ -144,6 +149,11 @@ function AppNavigator() {
     })();
     return () => { active = false; };
   }, [session, account?.business, pendingCallAction]);
+  useEffect(() => {
+    if (!pendingOpenCallId || !session || !account?.business || !navigationRef.isReady()) return;
+    navigationRef.navigate('Calls', { callId: pendingOpenCallId });
+    setPendingOpenCallId(null);
+  }, [pendingOpenCallId, session, account?.business, navigationEpoch]);
   useEffect(() => {
     if (loading || recoveryMode || error || !session || !account?.business || !pendingOrderId || !navigationRef.isReady()) return;
     navigationRef.navigate('Orders', { orderId: pendingOrderId, notice: 'Opened from order QR code.' });

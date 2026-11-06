@@ -1,16 +1,28 @@
 import { AndroidAudioTypePresets, AudioSession, registerGlobals } from '@livekit/react-native';
 import { Room, RoomEvent } from 'livekit-client';
 import { NativeModules, Platform } from 'react-native';
-import type { CallAudio, CallCaption } from './callAudio';
+import type { AudioRouteState, CallAudio, CallCaption } from './callAudio';
 
 registerGlobals();
 let active: Room | null = null;
 const ongoingCall = Platform.OS === 'android' ? NativeModules.BoloOngoingCall as {
-  start: () => Promise<void>; stop: () => Promise<void>
+  start: (callId: string, caller: string) => Promise<void>; stop: () => Promise<void>;
+  getAudioRoute: () => Promise<AudioRouteState>;
+  setAudioRoute: (route: string) => Promise<AudioRouteState>;
+  startRingback: () => Promise<void>; stopRingback: () => Promise<void>;
 } | undefined : undefined;
 
+export async function startOutgoingTone(): Promise<void> {
+  await ongoingCall?.startRingback();
+}
+
+export async function stopOutgoingTone(): Promise<void> {
+  await ongoingCall?.stopRingback();
+}
+
 export async function joinAudioCall(url: string, token: string, onState: (state: string) => void,
-  onSpeaker: (name: string | null) => void, onCaption: (caption: CallCaption) => void): Promise<CallAudio> {
+  onSpeaker: (name: string | null) => void, onCaption: (caption: CallCaption) => void,
+  callId: string, caller: string): Promise<CallAudio> {
   if (active) throw new Error('Already connected to an audio call');
   const room = new Room({ adaptiveStream: false, dynacast: false });
   active = room;
@@ -28,7 +40,8 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
   try {
     if (Platform.OS === 'android') {
       if (!ongoingCall) throw new Error('Android call service is unavailable. Install the latest APK.');
-      await ongoingCall.start();
+      await ongoingCall.stopRingback();
+      await ongoingCall.start(callId, caller);
     }
     await AudioSession.configureAudio({
       android: { preferredOutputList: ['headset', 'bluetooth', 'earpiece', 'speaker'],
@@ -51,8 +64,14 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
   try {
     const outputs = await AudioSession.getAudioOutputs();
     bluetoothAvailable = outputs.includes('bluetooth');
-    if (Platform.OS === 'android' && outputs.includes('earpiece') &&
-      !outputs.includes('headset') && !bluetoothAvailable) {
+    if (Platform.OS === 'android' && ongoingCall) {
+      const route = await ongoingCall.getAudioRoute();
+      bluetoothAvailable = route.available.includes('bluetooth');
+      if (route.available.includes('earpiece') && !['headset', 'bluetooth'].includes(route.current)) {
+        if (outputs.includes('earpiece')) await AudioSession.selectAudioOutput('earpiece');
+        await ongoingCall.setAudioRoute('earpiece');
+      }
+    } else if (outputs.includes('earpiece') && !outputs.includes('headset') && !bluetoothAvailable) {
       await AudioSession.selectAudioOutput('earpiece');
     }
   }
@@ -66,20 +85,33 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
       }
     },
     async mute(muted) { await room.localParticipant.setMicrophoneEnabled(!muted); },
+    async getAudioRoute() {
+      if (ongoingCall) return ongoingCall.getAudioRoute();
+      return { current: 'unknown', available: await AudioSession.getAudioOutputs() } as AudioRouteState;
+    },
     supportsSpeaker: true,
     supportsBluetooth: bluetoothAvailable,
     async setSpeaker(enabled) {
       const outputs = await AudioSession.getAudioOutputs();
-      const target = enabled ? (outputs.includes('speaker') ? 'speaker' : 'force_speaker')
-        : (outputs.includes('earpiece') ? 'earpiece' : outputs.includes('headset') ? 'headset' : 'default');
-      if (!outputs.includes(target)) throw new Error('This audio output is unavailable');
-      await AudioSession.selectAudioOutput(target);
+      const target = enabled ? 'speaker' : 'earpiece';
+      if (ongoingCall) {
+        if (outputs.includes(target)) await AudioSession.selectAudioOutput(target);
+        await ongoingCall.setAudioRoute(target);
+      } else {
+        const iosTarget = enabled ? 'force_speaker' : 'default';
+        if (!outputs.includes(iosTarget)) throw new Error('This audio output is unavailable');
+        await AudioSession.selectAudioOutput(iosTarget);
+      }
     },
     async setBluetooth(enabled) {
       const outputs = await AudioSession.getAudioOutputs();
-      const target = enabled ? 'bluetooth' : (outputs.includes('earpiece') ? 'earpiece' : outputs.includes('headset') ? 'headset' : 'default');
-      if (!outputs.includes(target)) throw new Error('Bluetooth audio is not connected');
-      await AudioSession.selectAudioOutput(target);
+      const target = enabled ? 'bluetooth' : 'earpiece';
+      if (ongoingCall) {
+        if (outputs.includes(target)) await AudioSession.selectAudioOutput(target);
+        await ongoingCall.setAudioRoute(target);
+      } else {
+        throw new Error('Bluetooth routing is managed by iOS audio controls');
+      }
     }
   };
 }

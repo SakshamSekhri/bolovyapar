@@ -2,9 +2,42 @@ import { Room, RoomEvent, Track } from 'livekit-client';
 import type { CallAudio, CallCaption } from './callAudio';
 
 let active: Room | null = null;
+let toneContext: AudioContext | null = null;
+let toneTimer: ReturnType<typeof setInterval> | null = null;
+
+export async function startOutgoingTone(): Promise<void> {
+  if (toneContext) return;
+  await stopOutgoingTone();
+  try {
+    const context = new AudioContext();
+    toneContext = context;
+    await context.resume();
+    const pulse = () => {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      oscillator.frequency.value = 425;
+      gain.gain.value = 0.035;
+      oscillator.connect(gain).connect(context.destination);
+      oscillator.start();
+      oscillator.stop(context.currentTime + 0.8);
+    };
+    pulse();
+    toneTimer = setInterval(pulse, 3600);
+  } catch { await stopOutgoingTone(); }
+}
+
+export async function stopOutgoingTone(): Promise<void> {
+  if (toneTimer) clearInterval(toneTimer);
+  toneTimer = null;
+  const context = toneContext;
+  toneContext = null;
+  if (context) await context.close().catch(() => {});
+}
 
 export async function joinAudioCall(url: string, token: string, onState: (state: string) => void,
-  onSpeaker: (name: string | null) => void, onCaption: (caption: CallCaption) => void): Promise<CallAudio> {
+  onSpeaker: (name: string | null) => void, onCaption: (caption: CallCaption) => void,
+  _callId: string, _caller: string): Promise<CallAudio> {
+  void _callId; void _caller;
   if (active) throw new Error('Already connected to an audio call');
   const room = new Room();
   const elements = new Set<HTMLMediaElement>();
@@ -48,6 +81,7 @@ export async function joinAudioCall(url: string, token: string, onState: (state:
       finally { for (const element of elements) element.remove(); if (active === room) active = null; }
     },
     async mute(muted) { await room.localParticipant.setMicrophoneEnabled(!muted); },
+    async getAudioRoute() { return { current: 'unknown', available: [] }; },
     supportsSpeaker: false,
     supportsBluetooth: false,
     async setSpeaker() { throw new Error('Use your device audio controls to change the output'); },

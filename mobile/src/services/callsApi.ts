@@ -14,11 +14,16 @@ export type Call = {
 };
 export type CallChoices = { call_consent: true; recording_consent: boolean; captions_consent: boolean };
 
-async function request<T>(token: string, path: string, method = 'GET', body?: object): Promise<T> {
+async function request<T>(token: string, path: string, method = 'GET', body?: object, timeoutMs?: number): Promise<T> {
   if (!defaultApiUrl) throw new Error('Set EXPO_PUBLIC_API_URL to your backend address');
-  const response = await authenticatedFetch(token, `${defaultApiUrl.replace(/\/$/, '')}/api/account/calls${path}`,
-    { method, cache: 'no-store', headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined });
+  const controller = timeoutMs ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let response: Response;
+  try {
+    response = await authenticatedFetch(token, `${defaultApiUrl.replace(/\/$/, '')}/api/account/calls${path}`,
+      { method, cache: 'no-store', headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined, signal: controller?.signal });
+  } finally { if (timer) clearTimeout(timer); }
   if (response.status === 204) return undefined as T;
   const result = await response.json();
   if (!response.ok) throw new Error(result?.error?.message ?? `Call API returned ${response.status}`);
@@ -35,7 +40,7 @@ export const callsApi = {
   joinToken: (token: string, id: string) => request<{ token: string; url: string }>(token, `/${encodeURIComponent(id)}/token`),
   consent: (token: string, id: string, consent: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/consent`, 'POST', { consent }),
   captionsConsent: (token: string, id: string, consent: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/captions-consent`, 'POST', { consent }),
-  end: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/end`, 'POST'),
+  end: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/end`, 'POST', undefined, 12000),
   process: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/process`, 'POST'),
   audioUrl: (token: string, id: string) => request<{ url: string; expires_in_seconds: number }>(token, `/${encodeURIComponent(id)}/audio-url`),
   linkOrder: (token: string, id: string, order_id: string) => request<{ linked: boolean }>(token, `/${encodeURIComponent(id)}/link-order`, 'POST', { order_id }),

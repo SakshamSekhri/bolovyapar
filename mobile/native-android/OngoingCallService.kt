@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -13,7 +14,9 @@ import androidx.core.app.NotificationCompat
 class OngoingCallService : Service() {
   companion object {
     const val ACTION_STOP = "com.bolovyapar.app.STOP_ONGOING_CALL"
-    private const val CHANNEL = "bolovyapar-active-call"
+    const val EXTRA_CALL_ID = "bolovyapar_active_call_id"
+    const val EXTRA_CALLER = "bolovyapar_active_caller"
+    private const val CHANNEL = "bolovyapar-active-call-v2"
     private const val NOTIFICATION_ID = 3018
   }
 
@@ -28,17 +31,25 @@ class OngoingCallService : Service() {
 
     val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
     manager.createNotificationChannel(NotificationChannel(CHANNEL, "Active BoloVyapar calls",
-      NotificationManager.IMPORTANCE_LOW))
+      NotificationManager.IMPORTANCE_DEFAULT))
+    val callId = intent?.getStringExtra(EXTRA_CALL_ID)
+    val caller = intent?.getStringExtra(EXTRA_CALLER)?.take(80) ?: "BoloVyapar"
     val openApp = PendingIntent.getActivity(this, 0,
       Intent(this, MainActivity::class.java).apply {
-        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        if (callId != null) {
+          action = Intent.ACTION_VIEW
+          data = Uri.Builder().scheme("bolovyapar").authority("call").appendPath(callId)
+            .appendQueryParameter("action", "open").build()
+        }
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
       }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     val notification = NotificationCompat.Builder(this, CHANNEL)
       .setSmallIcon(R.mipmap.ic_launcher)
-      .setContentTitle("BoloVyapar call in progress")
-      .setContentText("Tap to return to the call")
+      .setContentTitle(caller)
+      .setContentText("Call in progress · tap for speaker, mute and end")
       .setContentIntent(openApp)
       .setCategory(NotificationCompat.CATEGORY_CALL)
+      .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
       .setOngoing(true)
       .setOnlyAlertOnce(true)
       .build()
