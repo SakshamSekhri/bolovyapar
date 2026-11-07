@@ -204,8 +204,7 @@ export const commerceApi = {
   order: (token: string, id: string) => request<OrderDetail>(token, `/orders/${id}`),
   saveOrder: (token: string, data: OrderInput, id?: string) => request<{ order: string }>(token, id ? `/orders/${id}` : '/orders', id ? 'PUT' : 'POST', data),
   quoteOrder: (token: string, data: OrderInput) => request<{ quote: OrderQuote }>(token, '/orders/quote', 'POST', data),
-  processVoice: async (token: string, sample: { uri: string; name: string; mimeType: string; file?: globalThis.File },
-    comparison: 'fast' | 'full' = 'fast'): Promise<VoiceResult> => {
+  processVoice: async (token: string, sample: { uri: string; name: string; mimeType: string; file?: globalThis.File }): Promise<VoiceResult> => {
     if (!defaultApiUrl) throw new Error('Set EXPO_PUBLIC_API_URL to your backend address');
     const body = new FormData();
     if (Platform.OS === 'web') {
@@ -216,7 +215,7 @@ export const commerceApi = {
       body.append('audio', new File(sample.uri) as unknown as Blob, sample.name);
     }
     body.append('consent', 'true');
-    body.append('comparison', comparison);
+    body.append('comparison', 'fast');
     const response = await authenticatedFetch(token, `${defaultApiUrl.replace(/\/$/, '')}/api/account/voice/process`, {
       method: 'POST', body
     });

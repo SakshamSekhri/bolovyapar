@@ -171,7 +171,6 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const [meterAvailable, setMeterAvailable] = useState(true);
   const [sample, setSample] = useState<Sample | null>(null);
   const [consent, setConsent] = useState(false);
-  const [compareBoth, setCompareBoth] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [loading, setLoading] = useState(true);
@@ -560,7 +559,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const uploaded = Platform.OS === 'web' && sample.file ? await prepareVoiceAudio(sample.file) : sample.file;
       const preparedSample = uploaded && uploaded !== sample.file
         ? { ...sample, file: uploaded, name: uploaded.name, mimeType: uploaded.type } : sample;
-      const parsed = await commerceApi.processVoice(session.access_token, preparedSample, compareBoth ? 'full' : 'fast');
+      const parsed = await commerceApi.processVoice(session.access_token, preparedSample);
       applyVoiceResult(parsed);
     } catch (cause) { setError(message(cause)); }
     finally { setBusy(false); }
@@ -653,7 +652,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         await callsApi.releaseAudio(session.access_token, route.params.callId).then(() => { callLinkWarning = ''; }).catch(() => undefined);
       stopCallPlayback(); setCallAudioUntil(null);
       setResult(null); setLines([]); setSample(null); setSavedOrderId(null);
-      navigation.navigate('Orders', { orderId: order, openSend: confirm,
+      navigation.navigate('Orders', { orderId: order,
         notice: (confirm ? 'Order confirmed. Its confirmation PDF is ready. A tax invoice is issued separately when GST details are complete.'
           : 'Draft saved. Open it below to edit or confirm.') + callLinkWarning });
     } catch (cause) { setError(message(cause)); }
@@ -693,13 +692,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       </View> : null}
       {sample ? <Text style={styles.body}>Selected: {sample.name}{sample.durationSeconds ? ` · ${sample.durationSeconds} seconds` : ''}</Text> : null}
       <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: consent }} onPress={() => setConsent((value) => !value)} style={styles.consent}>
-        <Text style={styles.body}>{consent ? '☑' : '☐'} I have consent from every person recorded. Audio is sent to Groq Whisper, or to Sarvam if Whisper fails or an item or price needs a second check. The transcript is sent to Groq for order extraction. BoloVyapar does not store the raw audio.</Text>
-      </Pressable>
-      <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: compareBoth }}
-        onPress={() => setCompareBoth((value) => !value)} style={styles.consent}>
-        <Text style={styles.body}>{compareBoth ? '☑' : '☐'} Compare Whisper and Sarvam for this order (slower). Clear orders use Whisper first; unclear items and missing prices get a second check automatically.</Text>
+        <Text style={styles.body}>{consent ? '☑' : '☐'} I have consent from everyone recorded to process this audio for an order. Whisper checks it first. If a word, quantity or price is unclear, the app may check it with Sarvam. Audio is not stored after this voice order is processed.</Text>
       </Pressable>
       <AppButton title={busy ? 'Processing…' : 'Transcribe and extract'} icon="spark" onPress={() => void processSample()} disabled={!sample || !consent || busy || loading || recording} />
+      <Text style={styles.hint}>Clear orders return after the first pass. Uncertain details may take longer for a second check.</Text>
       {busy ? <ActivityIndicator color={colors.primary} /> : null}
     </AppCard>
     {result ? <>

@@ -36,6 +36,8 @@ export function OrdersScreen({ navigation, route }: Props) {
   const [links, setLinks] = useState<RetailerLink[]>([]); const [sentBills, setSentBills] = useState<SentBill[]>([]);
   const [receivedBills, setReceivedBills] = useState<ReceivedBill[]>([]);
   const [deliveryOpen, setDeliveryOpen] = useState(false); const [recipientSearch, setRecipientSearch] = useState('');
+  const [chooseRecipientOpen, setChooseRecipientOpen] = useState(false);
+  const [detailsExpanded, setDetailsExpanded] = useState(false);
   const [recipientId, setRecipientId] = useState(''); const [documentKind, setDocumentKind] = useState<DocumentKind>('confirmation');
   const [acknowledgeOtherRecipient, setAcknowledgeOtherRecipient] = useState(false);
   const [products, setProducts] = useState<Product[]>([]); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
@@ -144,7 +146,7 @@ export function OrdersScreen({ navigation, route }: Props) {
         operationsApi.dispatch(session.access_token,id)]);
       setPayments(paymentResult.payments);setDispatchStatus(dispatchResult.status);setDispatchEvents(dispatchResult.events);
       await businessStore.save(session.user.id,'operations',id,{payments:paymentResult.payments,dispatch:dispatchResult});
-      setSentBills(sent.deliveries); setDeliveryOpen(openDelivery);
+      setSentBills(sent.deliveries); setDeliveryOpen(openDelivery); setChooseRecipientOpen(false); setDetailsExpanded(false);
       setRecipientId(result.order.retailer_business_id ?? ''); setRecipientSearch('');
       setDocumentKind(result.order.status === 'invoiced' ? 'invoice' : 'confirmation');
       setAcknowledgeOtherRecipient(false);
@@ -227,9 +229,9 @@ export function OrdersScreen({ navigation, route }: Props) {
       if (kind === 'confirm') await commerceApi.confirm(session.access_token, order.id);
       if (kind === 'invoice') await commerceApi.invoice(session.access_token, order.id);
       if (kind === 'whatsapp') await commerceApi.whatsapp(order);
-      if (kind === 'confirm' || kind === 'invoice') { await load(); await show(order.id, true); }
-      setMessage(kind === 'confirm' ? 'Order confirmed. Its confirmation PDF is ready to send.'
-        : kind === 'invoice' ? 'Tax invoice issued. Its PDF is ready to send.' : null);
+      if (kind === 'confirm' || kind === 'invoice') { await load(); await show(order.id); }
+      setMessage(kind === 'confirm' ? 'Order confirmed. Download, share, or send its PDF when ready.'
+        : kind === 'invoice' ? 'Tax invoice issued. Download, share, or send it when ready.' : null);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Action failed'); }
     finally { setBusy(false); }
   }
@@ -302,6 +304,7 @@ export function OrdersScreen({ navigation, route }: Props) {
       setSentBills((await commerceApi.sentBills(session.access_token, detail.order.id)).deliveries);
       setMessage(result.delivery.already_sent ? 'This PDF was already sent to that retailer.' : 'Bill sent to the retailer’s in-app inbox.');
       setAcknowledgeOtherRecipient(false);
+      setDeliveryOpen(false);
     } catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not send bill'); }
     finally { setBusy(false); }
   }
@@ -391,7 +394,7 @@ export function OrdersScreen({ navigation, route }: Props) {
       </View>)}
       <AppButton title="Try sync now" variant="secondary" onPress={()=>void load()} />
     </AppCard>:null}
-    {supplier && ledger.length ? <AppCard style={styles.card}>
+    {supplier && ledger.length && !detail ? <AppCard style={styles.card}>
       <SectionTitle>Retailer ledger</SectionTitle>
       {ledger.filter((row)=>row.order_count>0).map((row)=><Text key={row.retailer_contact_id} style={styles.muted}>
         {row.retailer_name} · Billed {rupees(row.billed_paise)} · Received {rupees(row.paid_paise)} · Due {rupees(row.outstanding_paise)}
@@ -436,6 +439,31 @@ export function OrdersScreen({ navigation, route }: Props) {
     {detail ? <AppCard style={styles.card}>
       <View style={styles.header}><SectionTitle>{detail.order.invoice_number ?? `Order ${detail.order.id.slice(0, 8)}`}</SectionTitle>
         <AppButton title="Close" variant="secondary" onPress={() => setDetail(null)} /></View>
+      {detail.order.status !== 'draft' && !detailsExpanded ? <>
+        <View style={styles.confirmedHero}>
+          <View style={styles.confirmedMark}><AppIcon name="check" size={25} color={colors.primaryDark} /></View>
+          <Text style={styles.confirmedTitle}>{detail.order.status === 'invoiced' ? 'Tax invoice ready' : 'Order confirmed'}</Text>
+          <Text style={styles.muted}>{supplier ? 'For' : 'From'} {supplier ? detail.order.retailer_name ?? 'retailer' : detail.order.supplier_name ?? 'supplier'} · {detail.lines.length} item{detail.lines.length === 1 ? '' : 's'}</Text>
+          <Text style={styles.confirmedTotal}>{rupees(detail.order.total_paise)}</Text>
+          <Text style={styles.muted}>Balance due {rupees(detail.order.total_paise - detail.order.paid_paise)}</Text>
+        </View>
+        <View style={styles.simpleActions}>
+          <Text style={styles.label}>Order confirmation PDF</Text>
+          <Row><AppButton title="Download PDF" icon="download" variant="secondary" disabled={busy} onPress={() => void openPdf('confirmation', false)} />
+            <AppButton title="Share PDF" icon="send" variant="secondary" disabled={busy} onPress={() => void openPdf('confirmation', true)} /></Row>
+          {detail.order.status === 'invoiced' ? <>
+            <Text style={styles.label}>Tax invoice · {detail.order.invoice_number}</Text>
+            <Row><AppButton title="Download invoice" icon="download" disabled={busy} onPress={() => void openPdf('invoice', false)} />
+              <AppButton title="Share invoice" icon="send" variant="secondary" disabled={busy} onPress={() => void openPdf('invoice', true)} /></Row>
+          </> : null}
+          {supplier && detail.order.status === 'confirmed' ? taxInvoiceUnavailable ?
+            <Text style={styles.muted}>Tax invoice unavailable: GST details were not complete for this order.</Text> :
+            <AppButton title="Issue tax invoice separately" variant="secondary" disabled={busy} onPress={() => void act('invoice')} /> : null}
+          {supplier ? <AppButton title={deliveryOpen ? 'Hide in-app sending' : 'Send PDF in app'} icon="send" variant="secondary"
+            onPress={() => setDeliveryOpen((value) => !value)} /> : null}
+        </View>
+        <AppButton title="See items, payment, dispatch and QR" variant="secondary" onPress={() => setDetailsExpanded(true)} />
+      </> : <>
       <Text style={styles.muted}>Order: {detail.order.status} · Dispatch: {dispatchStatus} · Payment: {detail.order.payment_status}</Text>
       <Text style={styles.muted}>Place of supply: {detail.order.place_of_supply_state} · Tax: {detail.order.tax_mode}</Text>
       {detail.lines.map((line) => <View key={line.id} style={styles.detailLine}>
@@ -517,20 +545,30 @@ export function OrdersScreen({ navigation, route }: Props) {
         {supplier ? <AppButton title={deliveryOpen ? 'Hide in-app sending' : 'Send bill in app'} variant="secondary"
           onPress={() => setDeliveryOpen((value) => !value)} /> : null}
       </> : null}
+      {detail.order.status !== 'draft' ? <AppButton title="Show simple view" variant="secondary" onPress={() => setDetailsExpanded(false)} /> : null}
+      </>}
       {supplier && deliveryOpen && detail.order.status !== 'draft' ? <View style={styles.delivery}>
-        <SectionTitle>Send PDF to connected retailer</SectionTitle>
-        <Text style={styles.muted}>Search by name or choose from all connected retailers. The recipient sees the PDF in their in-app bill inbox.</Text>
-        <AppField label="Find connected retailer" value={recipientSearch} onChangeText={(value) => {
-          setRecipientSearch(value); setRecipientId(''); setAcknowledgeOtherRecipient(false);
-        }} hint="Clear the search to see everyone." />
-        <View style={styles.choices}>{links.filter((link) => !recipientSearch ||
-          (link.retailer?.name ?? '').toLocaleLowerCase().includes(recipientSearch.toLocaleLowerCase())).map((link) =>
-          <Choice key={link.id} title={link.retailer?.name ?? 'Retailer'} selected={recipientId === link.retailer_business_id}
-            onPress={() => { setRecipientId(link.retailer_business_id); setAcknowledgeOtherRecipient(false); }} />)}</View>
-        {!links.length ? <Text style={styles.muted}>No connected retailers. Link a retailer account in Retailers first.</Text> : null}
-        <Text style={styles.label}>Document to send</Text>
-        <Row><Choice title="Order confirmation" selected={documentKind === 'confirmation'} onPress={() => setDocumentKind('confirmation')} />
-          {detail.order.status === 'invoiced' ? <Choice title="Tax invoice" selected={documentKind === 'invoice'} onPress={() => setDocumentKind('invoice')} /> : null}</Row>
+        <SectionTitle>Send in app</SectionTitle>
+        <Text style={styles.muted}>The PDF will appear in the connected retailer’s bill inbox.</Text>
+        {selectedRecipient && !chooseRecipientOpen ? <Row><Text style={styles.name}>To {selectedRecipient.retailer?.name ?? 'retailer'}</Text>
+          <AppButton title="Change retailer" variant="secondary" onPress={() => setChooseRecipientOpen(true)} /></Row> : null}
+        {!selectedRecipient && !chooseRecipientOpen ? <>
+          <Text style={styles.muted}>The billed retailer is not connected to this account.</Text>
+          <AppButton title="Choose connected retailer" variant="secondary" onPress={() => setChooseRecipientOpen(true)} />
+        </> : null}
+        {chooseRecipientOpen ? <>
+          <AppField label="Search connected retailers" value={recipientSearch} onChangeText={(value) => {
+            setRecipientSearch(value); setRecipientId(''); setAcknowledgeOtherRecipient(false);
+          }} hint="Leave blank to see everyone." />
+          <View style={styles.choices}>{links.filter((link) => !recipientSearch ||
+            (link.retailer?.name ?? '').toLocaleLowerCase().includes(recipientSearch.toLocaleLowerCase())).map((link) =>
+            <Choice key={link.id} title={link.retailer?.name ?? 'Retailer'} selected={recipientId === link.retailer_business_id}
+              onPress={() => { setRecipientId(link.retailer_business_id); setChooseRecipientOpen(false); setAcknowledgeOtherRecipient(false); }} />)}</View>
+          {!links.length ? <Text style={styles.muted}>No connected retailers. Link one in Retailers first.</Text> : null}
+        </> : null}
+        {detail.order.status === 'invoiced' ? <><Text style={styles.label}>Document</Text>
+          <Row><Choice title="Order confirmation" selected={documentKind === 'confirmation'} onPress={() => setDocumentKind('confirmation')} />
+            <Choice title="Tax invoice" selected={documentKind === 'invoice'} onPress={() => setDocumentKind('invoice')} /></Row></> : null}
         {otherRecipient ? <>
           <Text style={styles.warning}>This PDF is billed to {detail.order.retailer_name ?? 'another retailer'}. You selected {selectedRecipient?.retailer?.name ?? 'another retailer'} to receive a copy.</Text>
           <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: acknowledgeOtherRecipient }}
@@ -538,7 +576,7 @@ export function OrdersScreen({ navigation, route }: Props) {
             <Text style={styles.warning}>{acknowledgeOtherRecipient ? '☑' : '☐'} I understand this recipient is different from the buyer named on the PDF</Text>
           </Pressable>
         </> : null}
-        <AppButton title={busy ? 'Sending…' : 'Send PDF in app'} disabled={!selectedRecipient || busy || (otherRecipient && !acknowledgeOtherRecipient)}
+        <AppButton title={busy ? 'Sending…' : documentKind === 'invoice' ? 'Send tax invoice' : 'Send confirmation'} disabled={!selectedRecipient || busy || (otherRecipient && !acknowledgeOtherRecipient)}
           onPress={() => void sendBill()} />
         {sentBills.length ? <><Text style={styles.label}>Sent copies</Text>{sentBills.map((bill) =>
           <Text key={bill.id} style={styles.muted}>{bill.document_kind === 'invoice' ? 'Invoice' : 'Order confirmation'} → {bill.recipient_name} · {new Date(bill.sent_at).toLocaleString('en-IN')}</Text>)}</> : null}
@@ -617,6 +655,13 @@ const styles = StyleSheet.create({
   card: { gap: spacing.lg }, choices: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md },
   label: { color: colors.ink, fontWeight: '700' }, muted: { color: colors.muted, fontSize: type.label, lineHeight: 19 },
   name: { color: colors.ink, fontSize: type.body, fontWeight: '800' },
+  confirmedHero: { gap: spacing.sm, padding: spacing.xl, borderRadius: 18,
+    backgroundColor: colors.primarySoft, alignItems: 'flex-start' },
+  confirmedMark: { width: 46, height: 46, borderRadius: 23, backgroundColor: colors.accent,
+    alignItems: 'center', justifyContent: 'center' },
+  confirmedTitle: { color: colors.primaryDark, fontSize: type.heading, fontWeight: '800' },
+  confirmedTotal: { color: colors.primaryDark, fontSize: type.title, fontWeight: '900' },
+  simpleActions: { gap: spacing.md },
   billHero: { backgroundColor: '#E6F4E5', borderColor: '#CEE4D1', borderWidth: 1, borderRadius: 16,
     padding: spacing.lg, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
   billHeroCopy: { flex: 1, gap: spacing.xs },
