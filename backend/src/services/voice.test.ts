@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { matchExtraction, normalizeMarketExtraction, recoverVoiceFieldsWithBackup, suspectWhisperResult, transcribeWithFallback, whisperPrompt, type AudioSample, type Extraction, type SpeechProvider } from './voice.js';
-import { evidenceClip } from './processVoiceOrder.js';
+import { evidenceClip, speechPlaybackRanges } from './processVoiceOrder.js';
 
 test('review clip follows exact spoken item evidence and avoids a different item', () => {
   const words = [
@@ -11,6 +11,18 @@ test('review clip follows exact spoken item evidence and avoids a different item
   ];
   assert.deepEqual(evidenceClip('किलो राजमा 120 रुपये', words), { start_sec: 0, end_sec: 3 });
   assert.equal(evidenceClip('किलो चीनी 120 रुपये', words), null);
+});
+
+test('review playback skips long silence while preserving speech edges', () => {
+  assert.deepEqual(speechPlaybackRanges([
+    { word: 'मैदा', start: 2, end: 2.4 },
+    { word: 'किलो', start: 2.5, end: 2.9 },
+    { word: 'तेल', start: 7, end: 7.4 }
+  ]), [
+    { start_sec: 1.7, end_sec: 3.3 },
+    { start_sec: 6.7, end_sec: 7.8 }
+  ]);
+  assert.deepEqual(speechPlaybackRanges(undefined), []);
 });
 
 test('bare Hindi wholesale prices become reviewable unit rates but explicit totals do not', () => {

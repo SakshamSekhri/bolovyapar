@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RecordingPresets, createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
 import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -155,6 +156,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const webMeter = useRef<{ context: AudioContext; interval: ReturnType<typeof setInterval> } | null>(null);
   const webChunks = useRef<Blob[]>([]);
   const webSampleUrl = useRef<string | null>(null);
+  const preparedWebAudioUrl = useRef<string | null>(null);
+  const temporaryNativeAudio = useRef<string | null>(null);
   const nextKey = useRef(1);
   const loadedCallId = useRef<string | null>(null);
   const pendingCreateId = useRef<string | null>(null);
@@ -239,8 +242,17 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       webMeter.current = null;
     }
     webRecorder.current?.stream.getTracks().forEach((track) => track.stop());
-    if (webSampleUrl.current) URL.revokeObjectURL(webSampleUrl.current);
+    releaseTemporaryRecording();
   }, []);
+
+  function releaseTemporaryRecording() {
+    if (webSampleUrl.current) { URL.revokeObjectURL(webSampleUrl.current); webSampleUrl.current = null; }
+    if (preparedWebAudioUrl.current) { URL.revokeObjectURL(preparedWebAudioUrl.current); preparedWebAudioUrl.current = null; }
+    if (temporaryNativeAudio.current) {
+      try { const file = new File(temporaryNativeAudio.current); if (file.exists) file.delete(); } catch { /* Cache cleanup can be retried by the OS. */ }
+      temporaryNativeAudio.current = null;
+    }
+  }
 
   function stopCallPlayback() {
     const player = audioPlayer.current;
@@ -279,6 +291,59 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
               .catch((cause: unknown) => { setError(message(cause)); stopCallPlayback(); });
           }
           if (started && (status.didJustFinish || clip && status.currentTime >= clip.end_sec)) stopCallPlayback();
+        });
+      }
+    } catch (cause) { setError(message(cause)); stopCallPlayback(); }
+  }
+
+  async function playMemoAudio(key: string, clip?: { start_sec: number; end_sec: number } | null) {
+    if (!sample) return;
+    if (playingAudio === key) { stopCallPlayback(); return; }
+    stopCallPlayback(); setError(null);
+    const timed = result?.speech_ranges ?? [];
+    const ranges = clip ? timed.filter((range) => range.end_sec > clip.start_sec && range.start_sec < clip.end_sec)
+      .map((range) => ({ start_sec: Math.max(range.start_sec, clip.start_sec), end_sec: Math.min(range.end_sec, clip.end_sec) })) : timed;
+    const playable = ranges.length ? ranges : clip ? [clip] : [];
+    let position = 0;
+    try {
+      setPlayingAudio(key);
+      if (Platform.OS === 'web') {
+        const player = new Audio(preparedWebAudioUrl.current ?? sample.uri);
+        audioPlayer.current = player;
+        player.onloadedmetadata = () => { if (playable.length) player.currentTime = playable[0]!.start_sec; };
+        player.ontimeupdate = () => {
+          if (audioPlayer.current !== player || !playable.length || position >= playable.length ||
+            player.currentTime < playable[position]!.end_sec) return;
+          position++;
+          if (position < playable.length) player.currentTime = playable[position]!.start_sec;
+          else stopCallPlayback();
+        };
+        player.onended = stopCallPlayback;
+        player.onerror = () => { setError('Could not play the voice order'); stopCallPlayback(); };
+        await player.play();
+      } else {
+        await setAudioModeAsync({ playsInSilentMode: true });
+        const player = createAudioPlayer({ uri: sample.uri }, { updateInterval: 150 });
+        audioPlayer.current = player;
+        let started = false;
+        let jumping = false;
+        player.addListener('playbackStatusUpdate', (status) => {
+          if (audioPlayer.current !== player) return;
+          if (status.error) { setError(status.error); stopCallPlayback(); return; }
+          if (!started && status.isLoaded) {
+            started = true;
+            void (playable.length ? player.seekTo(playable[0]!.start_sec) : Promise.resolve()).then(() => player.play())
+              .catch((cause: unknown) => { setError(message(cause)); stopCallPlayback(); });
+          }
+          if (!started || jumping) return;
+          if (status.didJustFinish) { stopCallPlayback(); return; }
+          if (!playable.length || status.currentTime < playable[position]!.end_sec) return;
+          position++;
+          if (position >= playable.length) { stopCallPlayback(); return; }
+          jumping = true;
+          void player.seekTo(playable[position]!.start_sec)
+            .catch((cause: unknown) => { setError(message(cause)); stopCallPlayback(); })
+            .finally(() => { jumping = false; });
         });
       }
     } catch (cause) { setError(message(cause)); stopCallPlayback(); }
@@ -389,7 +454,6 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           mediaRecorder.stop();
         });
         if (!blob.size) throw new Error('Recording was empty; try again closer to the microphone');
-        if (webSampleUrl.current) URL.revokeObjectURL(webSampleUrl.current);
         const uri = URL.createObjectURL(blob);
         webSampleUrl.current = uri;
         const name = mimeType === 'audio/mp4' ? 'voice-order.m4a' :
@@ -399,6 +463,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       await recorder.stop();
       const uri = recorder.uri;
       if (!uri) throw new Error('Recording did not produce an audio file');
+      temporaryNativeAudio.current = uri;
       const mimeType = Platform.OS === 'web' ? 'audio/webm' : 'audio/mp4';
       const name = `voice-order.${Platform.OS === 'web' ? 'webm' : 'm4a'}`;
       const file = Platform.OS === 'web' ? new globalThis.File([await (await fetch(uri)).blob()], name, { type: mimeType }) : undefined;
@@ -469,6 +534,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           startWebMeter(stream);
         } catch (cause) { stream.getTracks().forEach((track) => track.stop()); throw cause; }
         recordingRef.current = true;
+        stopCallPlayback(); releaseTemporaryRecording();
         setRecording(true); setSample(null); setResult(null); setQuote(null);
         armRecordingTimer();
         return;
@@ -476,6 +542,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) throw new Error('Microphone permission is required');
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      stopCallPlayback(); releaseTemporaryRecording();
       await recorder.prepareToRecordAsync();
       recorder.record();
       recordingRef.current = true;
@@ -491,6 +558,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const asset = chosen.assets[0];
       if (!asset) return;
       if (asset.size && asset.size > 10 * 1024 * 1024) throw new Error('Audio must be under 10 MB');
+      if (temporaryNativeAudio.current === asset.uri) temporaryNativeAudio.current = null;
+      stopCallPlayback(); releaseTemporaryRecording();
+      if (Platform.OS !== 'web') temporaryNativeAudio.current = asset.uri;
       setSample({ uri: asset.uri, name: asset.name, mimeType: audioMime(asset.name, asset.mimeType), file: asset.file });
       setResult(null); setQuote(null);
     } catch (cause) { setError(message(cause)); }
@@ -559,6 +629,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const uploaded = Platform.OS === 'web' && sample.file ? await prepareVoiceAudio(sample.file) : sample.file;
       const preparedSample = uploaded && uploaded !== sample.file
         ? { ...sample, file: uploaded, name: uploaded.name, mimeType: uploaded.type } : sample;
+      if (Platform.OS === 'web') {
+        if (preparedWebAudioUrl.current) URL.revokeObjectURL(preparedWebAudioUrl.current);
+        preparedWebAudioUrl.current = uploaded && uploaded !== sample.file ? URL.createObjectURL(uploaded) : null;
+      }
       const parsed = await commerceApi.processVoice(session.access_token, preparedSample);
       applyVoiceResult(parsed);
     } catch (cause) { setError(message(cause)); }
@@ -651,7 +725,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       if (confirm && callLinkWarning && route.params?.callId)
         await callsApi.releaseAudio(session.access_token, route.params.callId).then(() => { callLinkWarning = ''; }).catch(() => undefined);
       stopCallPlayback(); setCallAudioUntil(null);
-      setResult(null); setLines([]); setSample(null); setSavedOrderId(null);
+      if (confirm) {
+        releaseTemporaryRecording();
+        setResult(null); setLines([]); setSample(null); setSavedOrderId(null);
+      }
       navigation.navigate('Orders', { orderId: order,
         notice: (confirm ? 'Order confirmed. Its confirmation PDF is ready. A tax invoice is issued separately when GST details are complete.'
           : 'Draft saved. Open it below to edit or confirm.') + callLinkWarning });
@@ -691,8 +768,11 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           <Text style={styles.hint}>Live level is unavailable on this browser; recording continues.</Text>}
       </View> : null}
       {sample ? <Text style={styles.body}>Selected: {sample.name}{sample.durationSeconds ? ` · ${sample.durationSeconds} seconds` : ''}</Text> : null}
+      {sample ? <AppButton title="Discard selected audio" variant="secondary" onPress={() => {
+        stopCallPlayback(); releaseTemporaryRecording(); setSample(null); setResult(null); setLines([]);
+      }} /> : null}
       <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: consent }} onPress={() => setConsent((value) => !value)} style={styles.consent}>
-        <Text style={styles.body}>{consent ? '☑' : '☐'} I have consent from everyone recorded to process this audio for an order. Whisper checks it first. If a word, quantity or price is unclear, the app may check it with Sarvam. Audio is not stored after this voice order is processed.</Text>
+        <Text style={styles.body}>{consent ? '☑' : '☐'} I have consent from everyone recorded to process this audio for an order. Whisper checks it first. If a word, quantity or price is unclear, the app may check it with Sarvam. Temporary audio stays on this device for review until you confirm or discard it.</Text>
       </Pressable>
       <AppButton title={busy ? 'Processing…' : 'Transcribe and extract'} icon="spark" onPress={() => void processSample()} disabled={!sample || !consent || busy || loading || recording} />
       <Text style={styles.hint}>Clear orders return after the first pass. Uncertain details may take longer for a second check.</Text>
@@ -712,6 +792,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       <AppCard style={styles.card}>
         <SectionTitle>What we heard</SectionTitle>
         <Text style={styles.hint}>Read this against what was actually said.</Text>
+        {sample && !route.params?.callId ? <AppButton title={playingAudio === 'memo-full' ? 'Stop playback' : 'Listen to spoken parts'}
+          icon="volume" variant="secondary" onPress={() => void playMemoAudio('memo-full')} /> : null}
         <View style={styles.transcriptBox}><Text selectable style={styles.body}>{result.speech.transcript}</Text></View>
         <Text style={styles.hint}>Detected language: {result.speech.language_code ?? 'unknown'}. Compare every extracted value with this transcript.</Text>
         {result.alternative_speech && result.alternative_speech.transcript !== result.speech.transcript ? <>
@@ -794,6 +876,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           {route.params?.callId && callAudioUntil && new Date(callAudioUntil).getTime() > Date.now() && line.audioClip ?
             <AppButton title={playingAudio === String(line.key) ? 'Stop playback' : 'Play this item'} variant="secondary"
               onPress={() => void playCallAudio(String(line.key), line.audioClip)} /> : null}
+          {sample && !route.params?.callId ? <AppButton
+            title={playingAudio === `memo-${line.key}` ? 'Stop playback' : line.audioClip ? 'Listen to this item' : 'Listen to order audio'}
+            icon="volume" variant="secondary" onPress={() => void playMemoAudio(`memo-${line.key}`, line.audioClip)} /> : null}
           {safeOtherName && otherHearing ? <Row><Text style={styles.hint}>Other transcription heard: “{otherHearing.product_name}”</Text>
             <AppButton title="Use other name" variant="secondary" onPress={() => updateLine(line.key, {
               search: otherHearing.product_name, productId: '', unitId: '', evidence: otherHearing.evidence,

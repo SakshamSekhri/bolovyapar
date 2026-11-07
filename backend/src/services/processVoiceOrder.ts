@@ -23,6 +23,21 @@ export function evidenceClip(evidence: string, words: SpeechResult['words']) {
   return null;
 }
 
+export function speechPlaybackRanges(words: SpeechResult['words']) {
+  if (!words?.length) return [];
+  const ranges: { start_sec: number; end_sec: number }[] = [];
+  for (const word of [...words].sort((a, b) => a.start - b.start)) {
+    if (!Number.isFinite(word.start) || !Number.isFinite(word.end) || word.end <= word.start) continue;
+    const start = Math.max(0, word.start - 0.3);
+    const end = word.end + 0.4;
+    const previous = ranges[ranges.length - 1];
+    if (previous && start - previous.end_sec <= 0.8) previous.end_sec = Math.max(previous.end_sec, end);
+    else ranges.push({ start_sec: start, end_sec: end });
+  }
+  return ranges.map((range) => ({ start_sec: Math.round(range.start_sec * 10) / 10,
+    end_sec: Math.round(range.end_sec * 10) / 10 }));
+}
+
 export async function processVoiceOrder(supplierBusinessId: string, sample: AudioSample, retailerBusinessId?: string) {
   const startedAt = Date.now();
   if (!env.GROQ_API_KEY) throw new Error('Groq API key is not configured');
@@ -75,12 +90,13 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   const alternativeMatched = alternativeSpeech && alternativeExtraction
     ? matchExtraction(alternativeExtraction, alternativeSpeech.transcript, products, contacts) : null;
   const clips = extraction.items.map((item) => evidenceClip(item.evidence, speech.words));
+  const speechRanges = speechPlaybackRanges(speech.words ?? firstSpeech.words);
   const publicSpeech = { ...speech };
   delete publicSpeech.words;
   const publicAlternative = alternativeSpeech ? { ...alternativeSpeech } : null;
   if (publicAlternative) delete publicAlternative.words;
   return { speech: publicSpeech, alternative_speech: publicAlternative, alternative_extraction: alternativeExtraction,
     alternative_matched: alternativeMatched, extraction, matched,
-    backup_warning: backupWarning, audio_clips: clips,
+    backup_warning: backupWarning, audio_clips: clips, speech_ranges: speechRanges,
     consent_recorded_at: new Date().toISOString(), audio_retained: false };
 }
