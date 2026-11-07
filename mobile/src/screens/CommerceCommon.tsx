@@ -2,7 +2,11 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ReactNode } from 'react';
 import { colors, spacing, type } from '../theme/tokens';
 
-export const rupees = (paise: number) => `₹${(paise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+export const rupees = (paise: number) => {
+  const amount=BigInt(paise);
+  const positive=amount<0n?-amount:amount;
+  return `${amount<0n?'-':''}₹${(positive/100n).toLocaleString('en-IN')}.${String(positive%100n).padStart(2,'0')}`;
+};
 export const decimal = (integer: number, places: number) => (integer / 10 ** places).toString();
 export function displayUnit(unitName: string): string {
   const unit = unitName.normalize('NFKC').trim().toLocaleLowerCase('en-IN');
@@ -19,10 +23,13 @@ export function displayQuantity(quantityMilli: number, unitName: string): string
   return `${decimal(quantityMilli, 3)}${['kg', 'L', 'g', 'ml'].includes(unit) ? '' : ' '}${unit}`.trim();
 }
 export function parseDecimal(value: string, places: number, label: string): number {
-  if (!new RegExp(`^\\d+(?:\\.\\d{1,${places}})?$`).test(value.trim())) throw new Error(`Enter a valid ${label} with at most ${places} decimal places`);
-  const number = Math.round(Number(value) * 10 ** places);
-  if (!Number.isSafeInteger(number)) throw new Error(`${label} is too large`);
-  return number;
+  const input=value.trim();
+  if (!new RegExp(`^\\d+(?:\\.\\d{1,${places}})?$`).test(input))
+    throw new Error(`Enter a valid ${label} with at most ${places} decimal places`);
+  const [whole,fraction='']=input.split('.');
+  const integer=BigInt(whole!)*10n**BigInt(places)+BigInt(fraction.padEnd(places,'0')||'0');
+  if(integer>BigInt(Number.MAX_SAFE_INTEGER)) throw new Error(`${label} is too large`);
+  return Number(integer);
 }
 export function Choice({ title, selected, onPress, subtitle }: { title: string; selected?: boolean; onPress: () => void; subtitle?: string }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={[styles.choice, selected && styles.selected]}>

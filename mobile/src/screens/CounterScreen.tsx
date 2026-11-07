@@ -4,6 +4,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
 import { randomUUID } from 'expo-crypto';
 import { File } from 'expo-file-system';
+import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
 import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { RootStackParams } from '../../App';
 import { useAuth } from '../auth/AuthProvider';
@@ -13,7 +14,8 @@ import { AppField } from '../components/AppField';
 import { Screen } from '../components/Screen';
 import { counterApi, CounterApiError, type CounterCustomer, type CounterProduct,
   type CounterSale, type CounterSaleInput, type CounterTradeContact } from '../services/counterApi';
-import { parseCounterTranscript } from '../services/counterParser';
+import { betterCounterAlternative, parseCounterTranscript } from '../services/counterParser';
+import { calculateCounterAmounts } from '../services/counterMath';
 import { counterStore } from '../services/counterStore';
 import type { CounterDraftLine, HeldCounterBill, PendingCounterSale } from '../services/counterStoreTypes';
 import { colors, radius, spacing, type } from '../theme/tokens';
@@ -23,16 +25,13 @@ type Props=NativeStackScreenProps<RootStackParams,'Counter'>;
 const errorText=(cause:unknown)=>cause instanceof Error?cause.message:'Could not complete this action';
 const money=(value:string)=>parseDecimal(value,2,'price');
 const qty=(value:string)=>parseDecimal(value,3,'quantity');
-const itemTotal=(line:CounterDraftLine) => {
+const itemAmounts=(line:CounterDraftLine) => {
   try {
-    const quantity=qty(line.quantity),amount=money(line.amount),discount=parseDecimal(line.discount,2,'discount');
-    if(quantity<=0 || discount>10000) return null;
-    const gross=line.priceBasis==='per_unit'?(BigInt(quantity)*BigInt(amount)+500n)/1000n:BigInt(amount);
-    const off=(gross*BigInt(discount)+5000n)/10000n;
-    const total=gross-off;
-    return total<=BigInt(Number.MAX_SAFE_INTEGER)?Number(total):null;
+    return calculateCounterAmounts({quantity_milli:qty(line.quantity),amount_paise:money(line.amount),
+      discount_bps:parseDecimal(line.discount,2,'discount'),price_basis:line.priceBasis});
   } catch {return null;}
 };
+const itemTotal=(line:CounterDraftLine)=>itemAmounts(line)?.total_paise??null;
 const blank=():CounterDraftLine=>({id:randomUUID(),productId:null,name:'',unit:'pc',quantity:'1',
   amount:'',priceBasis:'per_unit',discount:'0',basisNeedsReview:false,unitNeedsReview:false,
   spokenPrice:null,evidence:''});
@@ -47,6 +46,11 @@ export function CounterScreen({navigation}:Props) {
   const webChunks=useRef<Blob[]>([]);
   const recordStarted=useRef(0);
   const [recording,setRecording]=useState(false),[paused,setPaused]=useState(false);
+  const [fastRecording,setFastRecording]=useState(false),[liveText,setLiveText]=useState('');
+  const [cloudSuggestion,setCloudSuggestion]=useState<{text:string;ids:string[]}|null>(null);
+  const fastActive=useRef(false),fastSegments=useRef<string[]>([]),fastPartial=useRef('');
+  const fastAudioUri=useRef<string|null>(null);
+  const billGeneration=useRef(0);
   const [recordedSeconds,setRecordedSeconds]=useState(0);
   const [consent,setConsent]=useState(false),[transcribing,setTranscribing]=useState(false);
   const [catalog,setCatalog]=useState<CounterProduct[]>([]);
@@ -111,8 +115,41 @@ export function CounterScreen({navigation}:Props) {
     return()=>clearInterval(timer);
   },[recording,paused]);
   useEffect(()=>()=>{webRecorder.current?.stream.getTracks().forEach((track)=>track.stop());},[]);
+  useEffect(()=>()=>{if(fastActive.current) ExpoSpeechRecognitionModule.abort();},[]);
+
+  useSpeechRecognitionEvent('result',(event)=>{
+    if(!fastActive.current) return;
+    const value=event.results[0]?.transcript?.trim()??'';
+    if(!value) return;
+    if(event.isFinal) {
+      if(fastSegments.current.at(-1)!==value) fastSegments.current.push(value);
+      fastPartial.current='';
+    } else fastPartial.current=value;
+    setLiveText([...fastSegments.current,fastPartial.current].filter(Boolean).join(', '));
+  });
+  useSpeechRecognitionEvent('audioend',(event)=>{
+    if(fastActive.current) fastAudioUri.current=event.uri;
+  });
+  useSpeechRecognitionEvent('error',(event)=>{
+    if(fastActive.current && !fastSegments.current.length && !fastPartial.current)
+      setError(`Live recognition: ${event.message || event.error}. Try long recording if needed.`);
+  });
+  useSpeechRecognitionEvent('end',()=>{
+    if(!fastActive.current) return;
+    fastActive.current=false;setFastRecording(false);
+    const value=[...fastSegments.current,fastPartial.current].filter(Boolean).join(', ').trim();
+    setLiveText('');
+    const uri=fastAudioUri.current;
+    if(value) {
+      const ids=addText(value);
+      setNotice('Fast draft ready. Check names, quantities and prices; AI is checking the recording.');
+      if(uri && session) void verifyFastDraft(uri,value,ids);
+    } else if(uri && session) void transcribe({uri,name:'counter.wav',mimeType:'audio/wav'});
+    else setError('No speech was recognized. Try long recording or type the items.');
+  });
 
   const totals=useMemo(()=>lines.map(itemTotal),[lines]);
+  const livePreview=useMemo(()=>liveText?parseCounterTranscript(liveText,catalog):null,[liveText,catalog]);
   const total=totals.reduce<number>((sum,value)=>sum+(value??0),0);
   const lowStock=catalog.filter((product)=>product.stock_quantity_milli!==null &&
     product.reorder_point_milli!==null && product.stock_quantity_milli<=product.reorder_point_milli);
@@ -140,6 +177,54 @@ export function CounterScreen({navigation}:Props) {
     setNotice(added.length?`${added.length} editable item${added.length===1?'':'s'} added. Check prices before checkout.`:null);
     if(!added.length) setError('Could not find a quantity and product. Add the item manually below.');
     else setError(null);
+    return added.map((line)=>line.id);
+  }
+
+  async function verifyFastDraft(uri:string,firstText:string,ids:string[]) {
+    if(!session) return;
+    const generation=billGeneration.current;
+    setTranscribing(true);
+    try {
+      const result=await counterApi.transcribe(session.access_token,
+        {uri,name:'counter.wav',mimeType:'audio/wav'});
+      if(generation!==billGeneration.current) return;
+      const rows=(text:string)=>parseCounterTranscript(text,catalog).lines.map((line)=>({
+        name:normalized(line.product_name),unit:line.unit_name,quantity:line.quantity_milli,
+        price:line.amount_paise,basis:line.price_basis}));
+      const checked=rows(result.transcript);
+      if(!checked.length) setNotice('Whisper could not make bill lines. Keep and check the fast draft.');
+      else if(!betterCounterAlternative(firstText,result.transcript,catalog))
+        setNotice('Whisper did not improve the fast draft. Check the visible bill lines.');
+      else if(JSON.stringify(checked)!==JSON.stringify(rows(firstText))) {
+        setCloudSuggestion({text:result.transcript,ids});
+        setNotice('Whisper heard different words. Compare both versions before checkout.');
+      } else setNotice('Fast draft and Whisper bill lines agree. Check the prices before checkout.');
+    } catch(cause) {setNotice(`Fast draft is ready. AI check failed: ${errorText(cause)}`);}
+    finally {setTranscribing(false);try {const file=new File(uri);if(file.exists) file.delete();} catch { /* Cleanup. */ }}
+  }
+  async function startFastRecording() {
+    if(!consent) {setError('Record only after everyone who may be heard agrees.');return;}
+    if(!ExpoSpeechRecognitionModule.isRecognitionAvailable() ||
+      !ExpoSpeechRecognitionModule.supportsRecording()) {
+      setError('Live recognition is unavailable on this device. Use long recording.');return;
+    }
+    try {
+      const permission=await ExpoSpeechRecognitionModule.requestPermissionsAsync();
+      if(!permission.granted) throw new Error('Allow microphone access to dictate a bill');
+      fastSegments.current=[];fastPartial.current='';fastAudioUri.current=null;
+      setLiveText('');setCloudSuggestion(null);setError(null);setNotice(null);
+      fastActive.current=true;setFastRecording(true);
+      ExpoSpeechRecognitionModule.start({lang:'hi-IN',interimResults:true,continuous:true,
+        contextualStrings:catalog.flatMap((product)=>[product.name,...product.aliases]).slice(0,100),
+        recordingOptions:{persist:true}});
+    } catch(cause){fastActive.current=false;setFastRecording(false);setError(errorText(cause));}
+  }
+  function stopFastRecording() {if(fastActive.current) ExpoSpeechRecognitionModule.stop();}
+  function useCloudSuggestion() {
+    if(!cloudSuggestion) return;
+    const {text,ids}=cloudSuggestion;
+    setLines((current)=>current.filter((line)=>!ids.includes(line.id)));
+    addText(text);setCloudSuggestion(null);
   }
 
   async function transcribe(sample:{uri:string;name:string;mimeType:string;file?:globalThis.File}) {
@@ -200,12 +285,14 @@ export function CounterScreen({navigation}:Props) {
     const bill:HeldCounterBill={id:activeHeldId??randomUUID(),lines,customerId,
       retailerContactId,phone,savedAt:new Date().toISOString()};
     try {await counterStore.saveHeld(userId,bill);setHeld(await counterStore.held(userId));
+      billGeneration.current++;setCloudSuggestion(null);
       setLines([]);setActiveHeldId(null);setCustomerId(null);setRetailerContactId(null);setPhone('');
       setNotice('Bill held safely on this device.');}
     catch(cause){setError(errorText(cause));}
   }
   function resumeBill(bill:HeldCounterBill) {
     if(lines.length) {setError('Hold or finish the current bill before opening another.');setHeldOpen(false);return;}
+    billGeneration.current++;setCloudSuggestion(null);
     setLines(bill.lines);setCustomerId(bill.customerId);setRetailerContactId(bill.retailerContactId);
     setPhone(bill.phone);setActiveHeldId(bill.id);setHeldOpen(false);setNotice('Held bill resumed.');
   }
@@ -245,6 +332,7 @@ export function CounterScreen({navigation}:Props) {
       priceBasis:line.price_basis,discount:decimal(line.discount_bps,2),
       basisNeedsReview:false,unitNeedsReview:false,spokenPrice:null,evidence:''
     }));
+    billGeneration.current++;setCloudSuggestion(null);
     setLines(restored);setPaymentMethod(item.input.payment_method);
     setCustomerId(item.input.customer_id);setRetailerContactId(item.input.retailer_contact_id);
     await counterStore.removeSale(userId,item.id);
@@ -265,6 +353,7 @@ export function CounterScreen({navigation}:Props) {
     try {
       await counterStore.queueSale(userId,input);
       if(activeHeldId) await counterStore.removeHeld(userId,activeHeldId);
+      billGeneration.current++;setCloudSuggestion(null);
       setPending(await counterStore.pendingSales(userId));setHeld(await counterStore.held(userId));
       setLines([]);setActiveHeldId(null);setCustomerId(null);setRetailerContactId(null);
       setNotice('Sale saved on this device. Ready for the next customer; syncing receipt and stock.');setError(null);
@@ -352,13 +441,27 @@ export function CounterScreen({navigation}:Props) {
       <Text style={styles.heading}>Bill by voice</Text>
       <Text style={styles.hint}>Clear speech gives a fast draft. Unclear words or prices stay editable before checkout.</Text>
       <Pressable accessibilityRole="checkbox" accessibilityState={{checked:consent}} onPress={()=>setConsent(!consent)}>
-        <Text style={styles.consent}>{consent?'☑':'☐'} Everyone who may be heard agrees to this recording.</Text>
+        <Text style={styles.consent}>{consent?'☑':'☐'} Everyone who may be heard agrees to recording and speech processing.</Text>
       </Pressable>
-      <Row><AppButton title={recording?'Stop and make draft':'Start recording'} icon="mic"
-        disabled={transcribing} onPress={()=>void (recording?stopRecording():startRecording())} />
+      <Text style={styles.hint}>Android live recognition makes a quick draft; Whisper checks the saved audio afterward. Sarvam may be used when Whisper is uncertain.</Text>
+      {Platform.OS==='android'?<AppButton title={fastRecording?'Finish fast dictation':'Start fast dictation'} icon="mic"
+        disabled={recording} onPress={()=>void (fastRecording?stopFastRecording():startFastRecording())} />:null}
+      {liveText?<View style={styles.item}><Text style={styles.itemTitle}>Live: {liveText}</Text>
+        {livePreview?.lines.map((line,index)=><Text key={index} style={styles.hint}>
+          {line.product_name} · {line.quantity_milli/1000} {line.unit_name==='pc'?'piece':line.unit_name} · {line.amount_paise===null?'Price missing':`₹${(line.amount_paise/100).toFixed(2)}`}
+        </Text>)}</View>:null}
+      <Row><AppButton title={recording?'Stop and make draft':Platform.OS==='android'?'Long recording':'Start recording'} icon="mic"
+        disabled={fastRecording || transcribing}
+        onPress={()=>void (recording?stopRecording():startRecording())} />
         {recording?<AppButton title={paused?'Resume':'Pause'} variant="secondary" onPress={togglePause} />:null}</Row>
       {recording?<Text style={styles.hint}>{paused?'Paused':'Listening'} · {recordedSeconds}s</Text>:null}
-      {transcribing?<Row><ActivityIndicator color={colors.primary} /><Text style={styles.hint}>Transcribing speech…</Text></Row>:null}
+      {transcribing?<Row><ActivityIndicator color={colors.primary} /><Text style={styles.hint}>
+        {Platform.OS==='android'?'Whisper is checking the draft…':'Transcribing speech…'}</Text></Row>:null}
+      {cloudSuggestion?<View style={styles.item}><Text style={styles.itemTitle}>Whisper heard something different:</Text>
+        <Text style={styles.hint}>{cloudSuggestion.text}</Text>
+        <Row><AppButton title="Use Whisper version" onPress={useCloudSuggestion} />
+          <AppButton title="Keep fast draft" variant="secondary" onPress={()=>setCloudSuggestion(null)} /></Row>
+      </View>:null}
       <AppButton title={showType?'Hide typed entry':'Type a quick bill instead'} variant="secondary"
         onPress={()=>setShowType(!showType)} />
       {showType?<><AppField label="Quick bill phrase" value={typed} onChangeText={setTyped}
@@ -372,7 +475,7 @@ export function CounterScreen({navigation}:Props) {
         <AppButton title="Add item" variant="secondary" icon="plus" onPress={()=>setLines((current)=>[...current,blank()])} /></View>
       {!lines.length?<Text style={styles.hint}>No items yet. Record a bill, type a phrase, or add a line manually.</Text>:null}
       {lines.map((line,index)=>{
-        const price=itemTotal(line);
+        const amounts=itemAmounts(line);
         const matches=catalog.filter((product)=>[product.name,...product.aliases]
           .some((alias)=>normalized(alias)===normalized(line.name)) && sameUnit(product.unit_name,line.unit));
         return <View key={line.id} style={styles.item}>
@@ -385,8 +488,8 @@ export function CounterScreen({navigation}:Props) {
               name:product.name,unit:product.unit_name,amount:line.amount||decimal(product.price_paise,2)})} />)}
           <View style={styles.fields}><View style={styles.field}><AppField label="Quantity" value={line.quantity}
             keyboardType="decimal-pad" onChangeText={(value)=>editLine(line.id,{quantity:value})} /></View>
-            <View style={styles.field}><AppField label="Unit" value={line.unit}
-              onChangeText={(value)=>editLine(line.id,{unit:value,productId:null})} /></View>
+            <View style={styles.field}><AppField label="Unit" value={line.unit==='pc'?'piece':line.unit}
+              onChangeText={(value)=>editLine(line.id,{unit:normalized(value)==='piece'?'pc':value,productId:null})} /></View>
             <View style={styles.field}><AppField label={line.priceBasis==='per_unit'?'Price per unit ₹':'Line total ₹'}
               value={line.amount} keyboardType="decimal-pad" onChangeText={(value)=>editLine(line.id,
                 {amount:value,unitNeedsReview:false})} /></View>
@@ -398,7 +501,9 @@ export function CounterScreen({navigation}:Props) {
             onPress={()=>editLine(line.id,{priceBasis:'per_unit',basisNeedsReview:false})} />
             <Choice title="Price for whole line" selected={line.priceBasis==='line_total'&&!line.basisNeedsReview}
               onPress={()=>editLine(line.id,{priceBasis:'line_total',basisNeedsReview:false})} /></Row>
-          <Text style={styles.lineTotal}>{price===null?'Enter a valid quantity and price':`Line total ${rupees(price)}`}</Text>
+          {amounts?<><Text style={styles.hint}>Gross {rupees(amounts.gross_paise)} · Discount {rupees(amounts.discount_paise)}</Text>
+            <Text style={styles.lineTotal}>Line total {rupees(amounts.total_paise)}</Text></>:
+            <Text style={styles.lineTotal}>Enter a valid quantity and price</Text>}
           {line.evidence?<Text style={styles.hint}>Heard: {line.evidence}</Text>:null}
         </View>;
       })}

@@ -40,6 +40,7 @@
       "expo-secure-store",
       ["expo-contacts", { "contactsPermission": "Choose a retailer contact to fill in their phone number." }],
       "expo-web-browser",
+      "expo-speech-recognition",
       ["expo-notifications", { "sounds": ["./assets/call_ring.wav"] }],
       "./plugins/withIncomingCalls",
       "@livekit/react-native-expo-plugin",

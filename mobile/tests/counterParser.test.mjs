@@ -47,3 +47,50 @@ test('wholesale carton and retail packet lines stay separate', () => {
   assert.equal(result.lines[0]?.unit_name,'peti');
   assert.equal(result.lines[1]?.product_name,'Tata Salt');
 });
+
+test('live Android transcript without commas separates priced items', () => {
+  const result=parseCounterTranscript('दो किलो चीनी 45 रुपये प्रति किलो तीन लीटर रिफाइंड तेल 140 रुपये प्रति लीटर',[]);
+  assert.deepEqual(result.lines.map((line)=>[line.product_name,line.quantity_milli,line.amount_paise]),
+    [['चीनी',2000,4500],['रिफाइंड तेल',3000,14000]]);
+});
+
+test('Samsung transcript keeps ₹84 as a price and one piece as a rate unit',()=>{
+  const result=parseCounterTranscript('2 किलो चना दाल ₹84 किलो 1 लीटर सरसों का तेल 160 रुपए लीटर तीन पीस साबुन के ₹28 एक पीस',[]);
+  assert.equal(result.unparsed.length,0);
+  assert.deepEqual(result.lines.map((line)=>[line.product_name,line.unit_name,line.quantity_milli,line.amount_paise]),
+    [['चना दाल','kg',2000,8400],['सरसों तेल','L',1000,16000],['साबुन','pc',3000,2800]]);
+  assert.equal(result.lines.every((line)=>!line.basis_needs_review&&!line.unit_needs_review),true);
+});
+
+test('comma before an oil price keeps the price with its item',()=>{
+  const result=parseCounterTranscript('4 किलो चीनी ₹90 किलो 5 लीटर महाकोश ऑयल, ₹100 लीटर',[]);
+  assert.equal(result.unparsed.length,0);
+  assert.deepEqual(result.lines.map((line)=>[line.product_name,line.quantity_milli,line.amount_paise]),
+    [['चीनी',4000,9000],['महाकोश ऑयल',5000,10000]]);
+});
+
+test('common ASR kilo spelling remains a weight unit', () => {
+  const [line]=parseCounterTranscript('चार किल्लो मैदा 40 रुपये किलो',[]).lines;
+  assert.equal(line?.product_name,'मैदा');
+  assert.equal(line?.unit_name,'kg');
+  assert.equal(line?.quantity_milli,4000);
+});
+
+test('currency symbol before rate is not appended to the product name', () => {
+  const [line]=parseCounterTranscript('2 packets biscuit at ₹28.50',[]).lines;
+  assert.equal(line?.product_name,'biscuit');
+  assert.equal(line?.amount_paise,2850);
+  assert.equal(line?.quantity_milli,2000);
+  assert.equal(line?.basis_needs_review,false);
+});
+
+test('spoken fractions and round-hundred prices preserve the intended values',()=>{
+  const [line]=parseCounterTranscript('पौने 2 किलो चावल 100 रुपये किलो',[]).lines;
+  assert.equal(line?.quantity_milli,1750);
+  assert.equal(line?.amount_paise,10000);
+  const second=parseCounterTranscript('1 किलो चावल साढ़े 300 रुपये किलो',[]).lines[0];
+  assert.equal(second?.amount_paise,35000);
+  assert.equal(parseCounterTranscript('1 किलो चावल पौने 200 रुपये किलो',[]).lines[0]?.amount_paise,17500);
+  assert.equal(parseCounterTranscript('1 किलो चावल डेढ़ 100 रुपये किलो',[]).lines[0]?.amount_paise,15000);
+  assert.equal(parseCounterTranscript('1 किलो चावल सवा 100 रुपये किलो',[]).lines[0]?.amount_paise,12500);
+});
