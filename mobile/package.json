@@ -50,7 +50,8 @@
     "web": "expo start --web",
     "export:web": "expo export --platform web --output-dir dist",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:counter": "node --experimental-strip-types --test tests/counterParser.test.mjs"
   },
   "private": true
 }

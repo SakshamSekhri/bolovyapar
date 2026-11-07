@@ -7,6 +7,7 @@ import { commerceRouter } from './commerce.js';
 import { voiceRouter } from './voice.js';
 import { callsRouter } from './calls.js';
 import { operationsRouter } from './operations.js';
+import { counterRouter } from './counter.js';
 
 export const accountRouter = Router();
 
@@ -172,3 +173,4 @@ accountRouter.use('/commerce', commerceRouter);
 accountRouter.use('/operations', operationsRouter);
 accountRouter.use('/voice', voiceRouter);
 accountRouter.use('/calls', callsRouter);
+accountRouter.use('/counter', counterRouter);

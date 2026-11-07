@@ -9,7 +9,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "npm run build && node --test dist/app.test.js dist/services/billing.test.js dist/services/businessRules.test.js dist/services/voice.test.js"
+    "test": "npm run build && node --test dist/app.test.js dist/services/billing.test.js dist/services/businessRules.test.js dist/services/counterBilling.test.js dist/services/voice.test.js"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1147.0",

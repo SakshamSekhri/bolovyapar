@@ -19,6 +19,7 @@ import { ContactsScreen } from './src/screens/ContactsScreen';
 import { OrdersScreen } from './src/screens/OrdersScreen';
 import { VoiceOrderScreen } from './src/screens/VoiceOrderScreen';
 import { CallsScreen } from './src/screens/CallsScreen';
+import { CounterScreen } from './src/screens/CounterScreen';
 import { callsApi, type Call } from './src/services/callsApi';
 import { registerCallNotifications } from './src/services/callNotifications';
 import { signOut } from './src/services/auth';
@@ -37,7 +38,9 @@ export type RootStackParams = {
   Contacts: undefined;
   Orders: { orderId?: string; deliveryId?: string; openSend?: boolean; notice?: string } | undefined;
   VoiceOrder: { callId?: string } | undefined;
-  Calls: { callId?: string; autoJoin?: boolean; initialCall?: Call; join?: { token: string; url: string } } | undefined;
+  Counter: undefined;
+  Calls: { callId?: string; autoJoin?: boolean; initialCall?: Call;
+    startSupplierId?: string; join?: { token: string; url: string } } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParams>();
@@ -83,10 +86,11 @@ function AppNavigator() {
       if (active) removeNotifications = cleanup; else cleanup();
     });
     const checkIncoming = () => {
-      if (account.business?.kind !== 'retailer' || !navigationRef.isReady() || incomingCheckInFlight.current) return;
+      if (!navigationRef.isReady() || incomingCheckInFlight.current) return;
       incomingCheckInFlight.current = true;
       void callsApi.list(session.access_token).then(({ calls }) => {
-        const incoming = calls.find((call) => call.status === 'ringing');
+        const incoming = calls.find((call) => call.status === 'ringing' &&
+          call.initiator_kind !== account.business?.kind);
         if (incoming && incoming.id !== lastIncomingCall.current) openCall(incoming.id);
         if (!incoming) lastIncomingCall.current = null;
       }).catch(() => {}).finally(() => { incomingCheckInFlight.current = false; });
@@ -197,6 +201,7 @@ function AppNavigator() {
   const wide = width >= 900;
   const showChrome = Boolean(session && kind && currentRoute !== 'Calls' && !recoveryMode);
   const activeSection: WorkspaceSection = currentRoute === 'VoiceOrder' ? 'voice' :
+    currentRoute === 'Counter' ? 'counter' :
     currentRoute === 'Orders' ? 'orders' : currentRoute === 'Contacts' ? 'retailers' :
     currentRoute === 'Products' ? 'products' : currentRoute === 'Settings' ? 'settings' :
     currentRoute === 'Calls' ? 'calls' : 'home';
@@ -204,6 +209,7 @@ function AppNavigator() {
     if (!navigationRef.isReady()) return;
     if (section === 'home') navigationRef.navigate(kind === 'retailer' ? 'RetailerDashboard' : 'SupplierDashboard');
     else if (section === 'voice' && kind === 'supplier') navigationRef.navigate('VoiceOrder');
+    else if (section === 'counter') navigationRef.navigate('Counter');
     else if (section === 'orders') navigationRef.navigate('Orders');
     else if (section === 'calls') navigationRef.navigate('Calls');
     else if (section === 'retailers' && kind === 'supplier') navigationRef.navigate('Contacts');
@@ -248,12 +254,14 @@ function AppNavigator() {
               <Stack.Screen name="Contacts" component={ContactsScreen} options={{ title: 'Retailers' }} />
               <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: 'Orders and billing' }} />
               <Stack.Screen name="VoiceOrder" component={VoiceOrderScreen} options={{ title: 'Voice to order' }} />
+              <Stack.Screen name="Counter" component={CounterScreen} options={{ title: 'Retail counter' }} />
               <Stack.Screen name="Calls" component={CallsScreen} initialParams={readyCall ? { callId: readyCall.id, autoJoin: readyCall.autoJoin, initialCall: readyCall.call, join: readyCall.join } : undefined} options={{ title: 'Retailer calls' }} />
             </> : <>
               <Stack.Screen name="RetailerDashboard" component={RetailerDashboardScreen} options={{ headerShown: false }} />
               <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Profile settings' }} />
               <Stack.Screen name="Connection" component={ConnectionScreen} options={{ title: 'Connection check' }} />
               <Stack.Screen name="Orders" component={OrdersScreen} options={{ title: 'Bills and orders' }} />
+              <Stack.Screen name="Counter" component={CounterScreen} options={{ title: 'Retail counter' }} />
               <Stack.Screen name="Calls" component={CallsScreen} initialParams={readyCall ? { callId: readyCall.id, autoJoin: readyCall.autoJoin, initialCall: readyCall.call, join: readyCall.join } : undefined} options={{ title: 'Supplier calls' }} />
             </>}
     </Stack.Navigator>

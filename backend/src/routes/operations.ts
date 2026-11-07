@@ -259,13 +259,22 @@ operationsRouter.get('/ledger', handle(async(request,response)=>{
   try {
     const businessId=await supplier(client,actor(response));
     const result=await client.query(`select c.id retailer_contact_id,c.name retailer_name,
-      count(o.id) filter(where o.status<>'draft')::integer order_count,
-      coalesce(sum(o.total_paise) filter(where o.status<>'draft'),0) billed_paise,
-      coalesce(sum(o.paid_paise) filter(where o.status<>'draft'),0) paid_paise,
-      coalesce(sum(o.total_paise-o.paid_paise) filter(where o.status<>'draft'),0) outstanding_paise
-      from public.retailer_contacts c left join public.orders o on o.retailer_contact_id=c.id
-        and o.supplier_business_id=c.supplier_business_id
-      where c.supplier_business_id=$1 group by c.id,c.name order by c.name`,[businessId]);
+      (coalesce(o.order_count,0)+coalesce(s.sale_count,0))::integer order_count,
+      coalesce(o.billed,0)+coalesce(s.billed,0) billed_paise,
+      coalesce(o.paid,0)+coalesce(s.paid,0) paid_paise,
+      coalesce(o.billed-o.paid,0)+coalesce(s.billed-s.paid,0) outstanding_paise
+      from public.retailer_contacts c
+      left join lateral (select count(*) order_count,coalesce(sum(total_paise),0) billed,
+        coalesce(sum(paid_paise),0) paid from public.orders
+        where retailer_contact_id=c.id and supplier_business_id=c.supplier_business_id
+          and status<>'draft') o on true
+      left join lateral (select count(*) sale_count,coalesce(sum(cs.total_paise),0) billed,
+        coalesce(sum(cp.paid),0) paid from public.counter_sales cs
+        left join lateral (select coalesce(sum(amount_paise),0) paid from public.counter_trade_payments
+          where sale_id=cs.id) cp on true
+        where cs.retailer_contact_id=c.id and cs.business_id=c.supplier_business_id
+          and cs.payment_method='credit') s on true
+      where c.supplier_business_id=$1 order by c.name`,[businessId]);
     response.json({retailers:result.rows.map((row)=>({...row,billed_paise:Number(row.billed_paise),
       paid_paise:Number(row.paid_paise),outstanding_paise:Number(row.outstanding_paise)}))});
   } finally {client.release();}

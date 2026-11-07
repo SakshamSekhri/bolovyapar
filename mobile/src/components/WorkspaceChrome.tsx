@@ -7,7 +7,7 @@ import { callsApi, type Call } from '../services/callsApi';
 import { commerceApi, type ReceivedBill } from '../services/commerceApi';
 import { colors, radius, spacing, type } from '../theme/tokens';
 
-export type WorkspaceSection = 'home' | 'voice' | 'orders' | 'calls' | 'retailers' | 'products' | 'settings';
+export type WorkspaceSection = 'home' | 'counter' | 'voice' | 'orders' | 'calls' | 'retailers' | 'products' | 'settings';
 type Props = { kind: 'supplier' | 'retailer'; name: string; active: WorkspaceSection;
   onNavigate: (section: WorkspaceSection) => void;
   onOpenActivityItem?: (section: 'calls' | 'orders', id: string) => void };
@@ -16,6 +16,7 @@ type Item = { key: WorkspaceSection; label: string; icon: AppIconName };
 function sections(kind: Props['kind']): Item[] {
   return kind === 'supplier' ? [
     { key: 'home', label: 'Overview', icon: 'home' },
+    { key: 'counter', label: 'Retail counter', icon: 'receipt' },
     { key: 'voice', label: 'Voice to order', icon: 'mic' },
     { key: 'orders', label: 'Orders & bills', icon: 'orders' },
     { key: 'calls', label: 'Calls', icon: 'call' },
@@ -24,6 +25,7 @@ function sections(kind: Props['kind']): Item[] {
     { key: 'settings', label: 'Settings', icon: 'settings' }
   ] : [
     { key: 'home', label: 'Overview', icon: 'home' },
+    { key: 'counter', label: 'Retail counter', icon: 'receipt' },
     { key: 'orders', label: 'My bills', icon: 'receipt' },
     { key: 'calls', label: 'Supplier calls', icon: 'call' },
     { key: 'settings', label: 'Settings', icon: 'settings' }
@@ -143,7 +145,7 @@ type ActivityItem = { key: string; id: string; title: string; detail: string; at
 function callActivity(call: Call, kind: Props['kind']): ActivityItem {
   const other = kind === 'supplier' ? call.retailer_name : call.supplier_name;
   const ready = kind === 'supplier' && call.recording_status === 'ready';
-  const status = ready ? 'Transcript ready' : call.status === 'ringing' ? kind === 'supplier' ? 'Outgoing call' : 'Incoming call' :
+  const status = ready ? 'Transcript ready' : call.status === 'ringing' ? kind === call.initiator_kind ? 'Outgoing call' : 'Incoming call' :
     call.status === 'missed' ? 'Missed call' : call.status === 'active' ? 'Call in progress' : 'Call ended';
   return { key: `call-${call.id}`, id: call.id, title: status, detail: other, at: call.ended_at ?? call.answered_at ?? call.created_at,
     section: 'calls', icon: 'call' };

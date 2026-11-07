@@ -3,6 +3,7 @@ import { authenticatedFetch, NetworkUnavailableError } from './authenticatedFetc
 
 export type Call = {
   id: string; status: 'ringing' | 'active' | 'declined' | 'missed' | 'ended' | 'failed';
+  initiator_kind: 'supplier' | 'retailer';
   supplier_name: string; retailer_name: string; created_at: string; answered_at: string | null; ended_at: string | null;
   supplier_consent_at: string | null; retailer_consent_at: string | null;
   supplier_call_consent_at: string | null; retailer_call_consent_at: string | null;
@@ -33,9 +34,12 @@ async function request<T>(token: string, path: string, method = 'GET', body?: ob
 export const callsApi = {
   status: (token: string) => request<{ configured: boolean; recording_configured: boolean; push_configured: boolean; captions_configured: boolean }>(token, '/status'),
   retailers: (token: string) => request<{ retailers: { id: string; name: string }[] }>(token, '/retailers'),
+  suppliers: (token: string) => request<{ suppliers: { id: string; name: string }[] }>(token, '/suppliers'),
   list: (token: string) => request<{ calls: Call[] }>(token, ''),
   get: (token: string, id: string) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}`),
   create: (token: string, retailer_business_id: string, choices: CallChoices) => request<{ call: Call }>(token, '', 'POST', { retailer_business_id, ...choices }),
+  createSupplier: (token: string, supplier_business_id: string, choices: CallChoices) =>
+    request<{ call: Call }>(token, '', 'POST', { supplier_business_id, ...choices }),
   respond: (token: string, id: string, accept: boolean, choices?: CallChoices) => request<{ call: Call; join?: { token: string; url: string } }>(token, `/${encodeURIComponent(id)}/respond`, 'POST', { accept, ...(accept ? choices : {}) }),
   joinToken: (token: string, id: string) => request<{ token: string; url: string }>(token, `/${encodeURIComponent(id)}/token`),
   consent: (token: string, id: string, consent: boolean) => request<{ call: Call }>(token, `/${encodeURIComponent(id)}/consent`, 'POST', { consent }),

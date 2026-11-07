@@ -25,6 +25,7 @@ export function CallsScreen({ route, navigation }: Props) {
   const { session, account } = useAuth();
   const supplier = account?.business?.kind === 'supplier';
   const [retailers, setRetailers] = useState<{ id: string; name: string }[]>([]);
+  const [suppliers, setSuppliers] = useState<{ id: string; name: string }[]>([]);
   const [search, setSearch] = useState('');
   const [calls, setCalls] = useState<Call[]>(route.params?.initialCall ? [route.params.initialCall] : []);
   const [selectedId, setSelectedId] = useState(route.params?.callId ?? '');
@@ -60,7 +61,9 @@ export function CallsScreen({ route, navigation }: Props) {
   const refreshing = useRef(false);
   const loadingSetup = useRef(false);
   const autoJoinStarted = useRef<string | null>(null);
+  const restockPrompted = useRef<string | null>(null);
   const selected = calls.find((call) => call.id === selectedId);
+  const outgoing = selected?.initiator_kind === account?.business?.kind;
   ringingRef.current = selected?.status === 'ringing';
 
   const refresh = useCallback(async () => {
@@ -89,6 +92,9 @@ export function CallsScreen({ route, navigation }: Props) {
         if (supplier) {
           const connected = await callsApi.retailers(session.access_token);
           setRetailers(connected.retailers);
+        } else {
+          const connected = await callsApi.suppliers(session.access_token);
+          setSuppliers(connected.suppliers);
         }
       } catch (cause) { setError(message(cause)); }
       finally { loadingSetup.current = false; }
@@ -110,6 +116,14 @@ export function CallsScreen({ route, navigation }: Props) {
     setSelectedId(route.params.callId);
     void refresh();
   }, [route.params?.callId, route.params?.autoJoin, refresh]);
+  useEffect(() => {
+    const targetId=route.params?.startSupplierId;
+    if (!targetId || supplier || restockPrompted.current === targetId) return;
+    const found=suppliers.find((item)=>item.id===targetId);
+    if (!found) return;
+    restockPrompted.current=targetId;
+    setCallTarget(found);setCallConsent(false);setRecordingChoice(false);setCaptionsChoice(false);
+  }, [route.params?.startSupplierId,supplier,suppliers]);
   useEffect(() => {
     if (selected?.status !== 'active' || autoJoinStarted.current === selected.id || audio.current) return;
     autoJoinStarted.current = selected.id;
@@ -149,10 +163,10 @@ export function CallsScreen({ route, navigation }: Props) {
     selected?.supplier_consent_at, selected?.retailer_consent_at]);
   useEffect(() => () => { if (audio.current) void audio.current.leave(); }, []);
   useEffect(() => {
-    if (supplier && selected?.status === 'ringing') void startOutgoingTone().catch(() => {});
+    if (outgoing && selected?.status === 'ringing') void startOutgoingTone().catch(() => {});
     else void stopOutgoingTone().catch(() => {});
     return () => { void stopOutgoingTone().catch(() => {}); };
-  }, [supplier, selected?.id, selected?.status]);
+  }, [outgoing, selected?.id, selected?.status]);
   useEffect(() => {
     if (!inCall) return;
     let mounted = true;
@@ -167,21 +181,21 @@ export function CallsScreen({ route, navigation }: Props) {
     return () => { mounted = false; clearInterval(timer); };
   }, [inCall]);
   useEffect(() => {
-    if (!inCall && !(supplier && selected?.status === 'ringing')) { entrance.setValue(0); return; }
+    if (!inCall && !(outgoing && selected?.status === 'ringing')) { entrance.setValue(0); return; }
     Animated.timing(entrance, { toValue: 1, duration: 320, useNativeDriver: true }).start();
-  }, [inCall, supplier, selected?.status, entrance]);
+  }, [inCall, outgoing, selected?.status, entrance]);
   useEffect(() => {
-    if (!(supplier && selected?.status === 'ringing')) { pulse.setValue(1); return; }
+    if (!(outgoing && selected?.status === 'ringing')) { pulse.setValue(1); return; }
     const loop = Animated.loop(Animated.sequence([
       Animated.timing(pulse, { toValue: 1.08, duration: 900, useNativeDriver: true }),
       Animated.timing(pulse, { toValue: 1, duration: 900, useNativeDriver: true })
     ]));
     loop.start();
     return () => loop.stop();
-  }, [supplier, selected?.status, pulse]);
+  }, [outgoing, selected?.status, pulse]);
   useEffect(() => { navigation.setOptions({ headerShown: !inCall && selected?.status !== 'active' &&
-    !(supplier && selected?.status === 'ringing') }); },
-    [inCall, supplier, selected?.status, navigation]);
+    !(outgoing && selected?.status === 'ringing') }); },
+    [inCall, outgoing, selected?.status, navigation]);
 
   async function action(work: () => Promise<void>) {
     setBusy(true); setError(null); setNotice(null);
@@ -251,18 +265,18 @@ export function CallsScreen({ route, navigation }: Props) {
   const ownCaptionsConsent = selected ? (supplier ? selected.supplier_captions_consent_at : selected.retailer_captions_consent_at) : null;
   const otherCaptionsConsent = selected ? (supplier ? selected.retailer_captions_consent_at : selected.supplier_captions_consent_at) : null;
   const active = selected && ['ringing','active'].includes(selected.status);
-  if (selected?.status === 'ringing' && supplier && !ending) return <SafeAreaView style={styles.fullCall} edges={['top', 'bottom']}>
+  if (selected?.status === 'ringing' && outgoing && !ending) return <SafeAreaView style={styles.fullCall} edges={['top', 'bottom']}>
     <StatusBar style="light" />
     <CallBackdrop />
     <Animated.View style={[styles.phoneLayout, { opacity: entrance }]}>
       <Text style={styles.phoneEyebrow}>BOLOVYAPAR AUDIO</Text>
       <View style={styles.outgoingCenter}>
         <Animated.View style={[styles.callAvatar, { transform: [{ scale: pulse }] }]}>
-          <Text style={styles.callAvatarText}>{initials(selected.retailer_name)}</Text>
+          <Text style={styles.callAvatarText}>{initials(supplier ? selected.retailer_name : selected.supplier_name)}</Text>
         </Animated.View>
-        <Text style={styles.phoneName} numberOfLines={2}>{selected.retailer_name}</Text>
+        <Text style={styles.phoneName} numberOfLines={2}>{supplier ? selected.retailer_name : selected.supplier_name}</Text>
         <Text style={styles.phoneState}>Calling…</Text>
-        <Text style={styles.outgoingHint}>Waiting for the retailer to answer</Text>
+        <Text style={styles.outgoingHint}>Waiting for the {supplier ? 'retailer' : 'supplier'} to answer</Text>
       </View>
       <Pressable accessibilityRole="button" accessibilityLabel="Cancel call" disabled={ending}
         onPress={() => void endSelectedCall()} style={({ pressed }) => [styles.endButton, pressed && styles.buttonPressed]}>
@@ -396,43 +410,46 @@ export function CallsScreen({ route, navigation }: Props) {
   </SafeAreaView>;
 
   return <Screen>
-    <SectionTitle>Live retailer calls</SectionTitle>
-    <Text style={styles.body}>Call a connected retailer, then review the order together. Recording and captions need separate agreement from both speakers.</Text>
+    <SectionTitle>Business calls</SectionTitle>
+    <Text style={styles.body}>Call a connected {supplier ? 'retailer' : 'supplier'}. Recording and captions need separate agreement from both speakers.</Text>
     {!setupChecked ? <Text style={styles.body}>Checking calling setup…</Text> : !configured ?
       <AppCard><Text style={styles.warning}>LiveKit calling is not configured yet. You can still use Voice to order or create a manual order.</Text></AppCard> : null}
     <Notice error={error} message={notice} />
 
-    {supplier ? <AppCard style={styles.card}>
-      <Text style={styles.heading}>Call a retailer</Text>
-      <AppField label="Search connected retailers" value={search} onChangeText={setSearch} placeholder="Name" />
-      {retailers.filter((retailer) => retailer.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()))
-        .map((retailer) => <View key={retailer.id} style={styles.row}>
-          <Text style={styles.name}>{retailer.name}</Text>
+    <AppCard style={styles.card}>
+      <Text style={styles.heading}>Call a {supplier ? 'retailer' : 'supplier'}</Text>
+      <AppField label={`Search connected ${supplier ? 'retailers' : 'suppliers'}`} value={search} onChangeText={setSearch} placeholder="Name" />
+      {(supplier ? retailers : suppliers).filter((target) => target.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()))
+        .map((target) => <View key={target.id} style={styles.row}>
+          <Text style={styles.name}>{target.name}</Text>
            <AppButton title="Call" disabled={busy || !configured || Boolean(calls.find((call) => ['ringing','active'].includes(call.status)))}
-            onPress={() => { setCallTarget(retailer); setCallConsent(false); setRecordingChoice(false); setCaptionsChoice(false); }} />
+            onPress={() => { setCallTarget(target); setCallConsent(false); setRecordingChoice(false); setCaptionsChoice(false); }} />
         </View>)}
-      {retailers.length === 0 ? <Text style={styles.body}>Connect a retailer first in your dashboard.</Text> : null}
-    </AppCard> : null}
+      {(supplier ? retailers : suppliers).length === 0 ? <Text style={styles.body}>Connect a {supplier ? 'retailer' : 'supplier'} first.</Text> : null}
+    </AppCard>
 
-    <Modal visible={Boolean(supplier && callTarget)} transparent animationType="fade"
+    <Modal visible={Boolean(callTarget && callTarget.id !== selected?.id)} transparent animationType="fade"
       onRequestClose={() => setCallTarget(null)}>
-    <View style={styles.consentOverlay}>{supplier && callTarget ? <View style={styles.consentModal}>
+    <View style={styles.consentOverlay}>{callTarget && callTarget.id !== selected?.id ? <View style={styles.consentModal}>
       <Text style={styles.heading}>Before calling {callTarget.name}</Text>
       <ConsentOption label="I agree to a live audio call" checked={callConsent} onPress={() => setCallConsent(!callConsent)} />
       <ConsentOption label="Record for an AI order draft (optional)" checked={recordingChoice}
         disabled={!recordingConfigured} onPress={() => setRecordingChoice(!recordingChoice)} />
       <ConsentOption label="Live captions (optional)" checked={captionsChoice}
         disabled={!captionsConfigured} onPress={() => setCaptionsChoice(!captionsChoice)} />
-      <Text style={styles.body}>Recording or captions start only when the retailer also agrees. The audio call works without either option.</Text>
+      <Text style={styles.body}>Recording or captions start only when the other person also agrees. The audio call works without either option.</Text>
       <View style={styles.actions}>
         <AppButton title="Place call" disabled={!callConsent || busy} onPress={() => void action(async () => {
           if (!session) return;
           await startOutgoingTone().catch(() => {});
           try {
-            const { call } = await callsApi.create(session.access_token, callTarget.id, {
-              call_consent: true, recording_consent: recordingChoice, captions_consent: captionsChoice });
+            const choices = {
+              call_consent: true as const, recording_consent: recordingChoice, captions_consent: captionsChoice };
+            const { call } = supplier
+              ? await callsApi.create(session.access_token, callTarget.id, choices)
+              : await callsApi.createSupplier(session.access_token, callTarget.id, choices);
             setCalls((current) => [call, ...current]); setSelectedId(call.id); setCallTarget(null);
-            setNotice('Ringing. Wait for the retailer to accept.');
+            setNotice(`Ringing. Wait for the ${supplier ? 'retailer' : 'supplier'} to accept.`);
           } catch (cause) { await stopOutgoingTone().catch(() => {}); throw cause; }
         })} />
         <AppButton title="Cancel" variant="secondary" onPress={() => setCallTarget(null)} />
@@ -442,11 +459,11 @@ export function CallsScreen({ route, navigation }: Props) {
     {selected ? <AppCard style={styles.card}>
       <Text style={styles.heading}>{supplier ? selected.retailer_name : selected.supplier_name}</Text>
       <Text style={styles.status}>Call: {selected.status} · Audio: {audioState}</Text>
-      {selected.status === 'ringing' && !supplier ? <View style={styles.actions}>
-        <AppButton title="Accept" disabled={busy} onPress={() => { setCallTarget({ id: selected.id, name: selected.supplier_name }); setCallConsent(false); setRecordingChoice(false); setCaptionsChoice(false); }} />
+      {selected.status === 'ringing' && !outgoing ? <View style={styles.actions}>
+        <AppButton title="Accept" disabled={busy} onPress={() => { setCallTarget({ id: selected.id, name: supplier ? selected.retailer_name : selected.supplier_name }); setCallConsent(false); setRecordingChoice(false); setCaptionsChoice(false); }} />
         <AppButton title="Decline" variant="secondary" disabled={busy} onPress={() => void action(async () => { if (session) await callsApi.respond(session.access_token, selected.id, false); })} />
       </View> : null}
-      {selected.status === 'ringing' && !supplier && callTarget?.id === selected.id ? <View style={styles.consent}>
+      {selected.status === 'ringing' && !outgoing && callTarget?.id === selected.id ? <View style={styles.consent}>
         <Text style={styles.name}>Before answering</Text>
         <ConsentOption label="I agree to a live audio call" checked={callConsent} onPress={() => setCallConsent(!callConsent)} />
         <ConsentOption label="Record for an AI order draft (optional)" checked={recordingChoice}
@@ -464,7 +481,7 @@ export function CallsScreen({ route, navigation }: Props) {
           ]);
         })} />
       </View> : null}
-      {(selected.status === 'active' || (supplier && selected.status === 'ringing')) && !audio.current ?
+      {(selected.status === 'active' || (outgoing && selected.status === 'ringing')) && !audio.current ?
         <AppButton title={audioState === 'Connecting…' ? 'Connecting…' : 'Join audio'} disabled={busy || audioState === 'Connecting…'}
           onPress={() => void action(() => connect(selected.id))} /> : null}
       {audio.current ? <AppButton title={muted ? 'Unmute microphone' : 'Mute microphone'} variant="secondary" disabled={busy}
@@ -505,7 +522,7 @@ export function CallsScreen({ route, navigation }: Props) {
       {calls.length === 0 ? <Text style={styles.body}>No calls yet.</Text> : calls.map((call) => <Pressable key={call.id} onPress={() => setSelectedId(call.id)} style={styles.callRow}>
         <Text style={styles.name}>{supplier ? call.retailer_name : call.supplier_name}</Text>
         <Text style={styles.body}>{call.status} · {new Date(call.created_at).toLocaleString('en-IN')}</Text>
-        {call.status === 'ringing' && !supplier ? <Text style={styles.warning}>Incoming call — tap to answer</Text> : null}
+        {call.status === 'ringing' && call.initiator_kind !== account?.business?.kind ? <Text style={styles.warning}>Incoming call — tap to answer</Text> : null}
       </Pressable>)}
     </AppCard>
 

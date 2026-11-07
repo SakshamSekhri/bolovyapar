@@ -12,6 +12,7 @@ import { Screen } from '../components/Screen';
 import { StatusPill } from '../components/StatusPill';
 import { accountApi, type BusinessKind, type RetailerLink } from '../services/accountApi';
 import { businessStore } from '../services/businessStore';
+import { counterApi, type CounterMode } from '../services/counterApi';
 import { operationsApi, type DashboardSummary } from '../services/operationsApi';
 import { colors, radius, spacing, type } from '../theme/tokens';
 import { rupees } from './CommerceCommon';
@@ -24,14 +25,15 @@ export function SupplierDashboardScreen({ navigation }: SupplierProps) {
     openConnection={() => navigation.navigate('Connection')} openProducts={() => navigation.navigate('Products')}
     openContacts={() => navigation.navigate('Contacts')} openOrders={() => navigation.navigate('Orders')}
     openOrder={(id) => navigation.navigate('Orders', { orderId: id })}
-    openVoice={() => navigation.navigate('VoiceOrder')} openCalls={() => navigation.navigate('Calls')} />;
+    openVoice={() => navigation.navigate('VoiceOrder')} openCalls={() => navigation.navigate('Calls')}
+    openCounter={() => navigation.navigate('Counter')} />;
 }
 
 export function RetailerDashboardScreen({ navigation }: RetailerProps) {
   return <Dashboard kind="retailer" openSettings={() => navigation.navigate('Settings')}
     openConnection={() => navigation.navigate('Connection')} openOrders={() => navigation.navigate('Orders')}
     openOrder={(id) => navigation.navigate('Orders', { orderId: id })}
-    openCalls={() => navigation.navigate('Calls')} />;
+    openCalls={() => navigation.navigate('Calls')} openCounter={() => navigation.navigate('Counter')} />;
 }
 
 function Metric({ label, value, hint }: { label: string; value: string; hint?: string }) {
@@ -53,10 +55,10 @@ function QuickAction({ title, detail, icon, onPress }: { title: string; detail: 
 }
 
 function Dashboard({ kind, openSettings, openConnection, openProducts, openContacts, openOrders, openOrder,
-  openVoice, openCalls }: {
+  openVoice, openCalls, openCounter }: {
   kind: BusinessKind; openSettings: () => void; openConnection: () => void;
   openProducts?: () => void; openContacts?: () => void; openOrders: () => void; openOrder: (id: string) => void;
-  openVoice?: () => void; openCalls: () => void;
+  openVoice?: () => void; openCalls: () => void; openCounter: () => void;
 }) {
   const { session, account } = useAuth();
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
@@ -67,6 +69,7 @@ function Dashboard({ kind, openSettings, openConnection, openProducts, openConta
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [mode, setMode] = useState<CounterMode>('wholesale');
   const business = account?.business;
 
   const load = useCallback(async () => {
@@ -79,8 +82,10 @@ function Dashboard({ kind, openSettings, openConnection, openProducts, openConta
         businessStore.load<RetailerLink[]>(userId,'dashboard','links').catch(()=>null)]);
       if(savedSummary?.kind===kind) setSummary(savedSummary);
       if(savedLinks) setLinks(savedLinks);
-      const [summaryResult,linkResult]=await Promise.allSettled([
-        operationsApi.dashboard(session.access_token),accountApi.links(session.access_token)]);
+      const [summaryResult,linkResult,modeResult]=await Promise.allSettled([
+        operationsApi.dashboard(session.access_token),accountApi.links(session.access_token),
+        counterApi.mode(session.access_token)]);
+      if(modeResult.status==='fulfilled') setMode(modeResult.value.mode);
       if(summaryResult.status==='fulfilled') {
         setSummary(summaryResult.value);
         void businessStore.save(userId,'dashboard','summary',summaryResult.value).catch(()=>{});
@@ -121,6 +126,13 @@ function Dashboard({ kind, openSettings, openConnection, openProducts, openConta
     finally { setBusy(false); }
   }
 
+  async function chooseMode(next: CounterMode) {
+    if (!session) return;
+    setMode(next);
+    try { await counterApi.setMode(session.access_token, next); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not save preferred mode'); }
+  }
+
   const metrics=summary?.metrics;
   return <Screen>
     <View style={styles.top}>
@@ -135,17 +147,30 @@ function Dashboard({ kind, openSettings, openConnection, openProducts, openConta
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     {loading && !summary ? <ActivityIndicator color={colors.primary} size="large" /> : null}
 
+    <AppCard style={styles.card}>
+      <Text style={styles.heading}>Workspace mode</Text>
+      <View style={styles.quickGrid}>
+        <AppButton title="Wholesale" variant={mode==='wholesale'?'primary':'secondary'}
+          onPress={() => void chooseMode('wholesale')} />
+        <AppButton title="Retail counter" variant={mode==='counter'?'primary':'secondary'}
+          onPress={() => void chooseMode('counter')} />
+      </View>
+      <Text style={styles.body}>{mode==='counter'
+        ? 'Quick bills for walk-in customers. You can return to wholesale at any time.'
+        : 'Wholesale orders, bills and connected business calls.'}</Text>
+    </AppCard>
+
     <View style={styles.hero}>
       <View style={styles.heroCircle} />
-      <View style={styles.heroContent}><Text style={styles.heroEyebrow}>{kind === 'supplier' ? 'FASTER ORDER TAKING' : 'YOUR BUSINESS, ORGANIZED'}</Text>
-        <Text style={styles.heroTitle}>{kind === 'supplier' ? 'From a conversation to a ready-to-check bill.' :
+      <View style={styles.heroContent}><Text style={styles.heroEyebrow}>{mode==='counter'?'RETAIL COUNTER':kind === 'supplier' ? 'FASTER ORDER TAKING' : 'YOUR BUSINESS, ORGANIZED'}</Text>
+        <Text style={styles.heroTitle}>{mode==='counter'?'Speak items. Check the bill. Serve the next customer.':kind === 'supplier' ? 'From a conversation to a ready-to-check bill.' :
           'Every supplier bill in one clear place.'}</Text>
-        <Text style={styles.heroDescription}>{kind === 'supplier' ?
+        <Text style={styles.heroDescription}>{mode==='counter'?'Fast counter slips, held bills, cash and customer khata.':kind === 'supplier' ?
           'Record a voice order, review every item, then confirm and share it with a connected retailer.' :
           'Find, download and share confirmations and tax invoices in seconds.'}</Text>
-        <Pressable accessibilityRole="button" onPress={kind === 'supplier' ? openVoice : openOrders} style={styles.heroButton}>
-          <AppIcon name={kind === 'supplier' ? 'mic' : 'receipt'} size={18} color={colors.primaryDark} />
-          <Text style={styles.heroButtonText}>{kind === 'supplier' ? 'Start voice order' : 'Open my bills'}</Text>
+        <Pressable accessibilityRole="button" onPress={mode==='counter'?openCounter:kind === 'supplier' ? openVoice : openOrders} style={styles.heroButton}>
+          <AppIcon name={mode==='counter'?'receipt':kind === 'supplier' ? 'mic' : 'receipt'} size={18} color={colors.primaryDark} />
+          <Text style={styles.heroButtonText}>{mode==='counter'?'Open retail counter':kind === 'supplier' ? 'Start voice order' : 'Open my bills'}</Text>
           <AppIcon name="arrow" size={17} color={colors.primaryDark} />
         </Pressable></View>
       <View style={styles.heroArt}><AppIcon name={kind === 'supplier' ? 'mic' : 'receipt'} size={56} color={colors.primaryDark} /></View>
@@ -186,6 +211,7 @@ function Dashboard({ kind, openSettings, openConnection, openProducts, openConta
       <Text style={styles.heading}>Quick actions</Text>
       <Text style={styles.body}>The most-used work, one tap away.</Text>
       <View style={styles.quickGrid}>
+        <QuickAction title="Retail counter" detail="Voice bills and cash checkout" icon="receipt" onPress={openCounter} />
         {openVoice ? <QuickAction title="Voice order" detail="Speak and review" icon="mic" onPress={openVoice} /> : null}
         <QuickAction title={kind === 'supplier' ? 'Orders & bills' : 'My bills'} detail="Find and share PDFs" icon="receipt" onPress={openOrders} />
         <QuickAction title={kind === 'supplier' ? 'Call retailer' : 'Supplier calls'} detail="Talk and capture" icon="call" onPress={openCalls} />

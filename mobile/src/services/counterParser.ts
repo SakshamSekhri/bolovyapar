@@ -1,0 +1,152 @@
+export type CounterCatalogItem = { id: string; name: string; aliases: string[];
+  unit_name: string; price_paise: number };
+export type ParsedCounterLine = { product_id: string | null; product_name: string;
+  unit_name: string; quantity_milli: number; price_basis: 'per_unit' | 'line_total';
+  amount_paise: number | null; basis_needs_review: boolean; unit_needs_review: boolean;
+  spoken_price: string | null; evidence: string };
+
+const small: Record<string, number> = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, twenty: 20, thirty: 30,
+  forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
+  ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, cheh: 6, saat: 7,
+  aath: 8, nau: 9, dus: 10, sau: 100,
+  एक: 1, दो: 2, तीन: 3, चार: 4, पांच: 5, पाँच: 5, छह: 6, सात: 7, आठ: 8,
+  नौ: 9, दस: 10, बीस: 20, तीस: 30, चालीस: 40, पचास: 50, साठ: 60,
+  सत्तर: 70, अस्सी: 80, नब्बे: 90, सौ: 100,
+  डेढ़: 1.5, ढाई: 2.5, आधा: 0.5, half: 0.5, dedh: 1.5, dhai: 2.5
+};
+const unitMap: Record<string, { name: string; factor: number }> = {
+  kg: { name:'kg',factor:1 }, kilo: { name:'kg',factor:1 }, kilos: { name:'kg',factor:1 },
+  kilogram: { name:'kg',factor:1 }, किलो: { name:'kg',factor:1 }, किलोग्राम: { name:'kg',factor:1 },
+  g: { name:'g',factor:1 }, gm: { name:'g',factor:1 }, gram: { name:'g',factor:1 }, ग्राम: { name:'g',factor:1 },
+  l: { name:'L',factor:1 }, lt: { name:'L',factor:1 }, ltr: { name:'L',factor:1 },
+  litre: { name:'L',factor:1 }, liter: { name:'L',factor:1 }, लीटर: { name:'L',factor:1 },
+  ml: { name:'ml',factor:1 }, मिलीलीटर: { name:'ml',factor:1 },
+  packet: { name:'packet',factor:1 }, packets: { name:'packet',factor:1 }, pkt: { name:'packet',factor:1 },
+  पैकेट: { name:'packet',factor:1 },
+  piece: { name:'pc',factor:1 }, pieces: { name:'pc',factor:1 }, pc: { name:'pc',factor:1 },
+  पीस: { name:'pc',factor:1 },
+  bottle: { name:'bottle',factor:1 }, bottles: { name:'bottle',factor:1 }, बोतल: { name:'bottle',factor:1 },
+  pouch: { name:'pouch',factor:1 }, पाउच: { name:'pouch',factor:1 },
+  dabba: { name:'dabba',factor:1 }, डब्बा: { name:'dabba',factor:1 },
+  carton: { name:'carton',factor:1 }, cartons: { name:'carton',factor:1 }, कार्टन: { name:'carton',factor:1 },
+  peti: { name:'peti',factor:1 }, पेटी: { name:'peti',factor:1 },
+  gatta: { name:'gatta',factor:1 }, गत्ता: { name:'gatta',factor:1 },
+  bori: { name:'bori',factor:1 }, बोरी: { name:'bori',factor:1 },
+  bora: { name:'bora',factor:1 }, बोरा: { name:'bora',factor:1 },
+  bag: { name:'bag',factor:1 }, bags: { name:'bag',factor:1 }, बैग: { name:'bag',factor:1 },
+  box: { name:'box',factor:1 }, boxes: { name:'box',factor:1 }, बॉक्स: { name:'box',factor:1 },
+  case: { name:'case',factor:1 }, pack: { name:'pack',factor:1 },
+  pav: { name:'kg',factor:0.25 }, pao: { name:'kg',factor:0.25 }, पाव: { name:'kg',factor:0.25 },
+  paun: { name:'kg',factor:0.75 }, पौन: { name:'kg',factor:0.75 }
+};
+const currency = /^(?:₹|rs\.?|inr|rupees?|rupaye|rupiya|rupay|रुपये|रुपए|रुपया|रुपयेका|रु\.?|रूपये)$/iu;
+const filler = /^(?:का|की|के|है|hai|is|the|at|for)$/iu;
+const perWord = /^(?:per|each|प्रति|हरेक)$/iu;
+const totalWord = /^(?:total|कुल|सबके|सभी|पूरे)$/iu;
+const hindiDigits: Record<string,string> = { '०':'0','१':'1','२':'2','३':'3','४':'4','५':'5',
+  '६':'6','७':'7','८':'8','९':'9' };
+const normalizeDigits = (value: string) => value.replace(/[०-९]/gu,(digit) => hindiDigits[digit] ?? digit);
+const key = (value: string) => value.normalize('NFKC').toLocaleLowerCase('en-IN')
+  .replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ');
+const decimalMilli = (value: number) => Math.round(value*1000);
+
+function readNumber(tokens: string[], start: number): { value: number; end: number } | null {
+  const first = tokens[start]?.toLocaleLowerCase('en-IN');
+  if (!first) return null;
+  if (/^\d+(?:[.]\d{1,3})?$/.test(first)) return { value:Number(first),end:start+1 };
+  if ((first==='साढ़े' || first==='sade' || first==='saadhe') && tokens[start+1]) {
+    const base = small[tokens[start+1]!.toLocaleLowerCase('en-IN')];
+    if (base && base<10) {
+      const hundred = /^(?:सौ|hundred|sau)$/iu.test(tokens[start+2] ?? '');
+      return { value:(base+0.5)*(hundred?100:1),end:start+(hundred?3:2) };
+    }
+  }
+  let value=0, chunk=0, end=start, seen=false;
+  while(end<tokens.length && end-start<5) {
+    const word=tokens[end]!.toLocaleLowerCase('en-IN');
+    if (/^(?:सौ|hundred|sau)$/.test(word)) { chunk=Math.max(1,chunk)*100; seen=true;end++;continue; }
+    if (/^(?:हजार|हज़ार|thousand|hazar)$/.test(word)) { value+=Math.max(1,chunk)*1000;chunk=0;seen=true;end++;continue; }
+    const part=small[word];
+    if (part===undefined || part>=100 && chunk>0) break;
+    chunk+=part;seen=true;end++;
+  }
+  return seen?{value:value+chunk,end}:null;
+}
+
+function unit(value: string) { return unitMap[value.toLocaleLowerCase('en-IN').replace(/[.,]$/,'')]; }
+function conversion(from: string,to: string) {
+  if (from===to) return 1;
+  if (from==='g' && to==='kg' || from==='ml' && to==='L') return 0.001;
+  if (from==='kg' && to==='g' || from==='L' && to==='ml') return 1000;
+  return null;
+}
+function segments(transcript: string) {
+  return normalizeDigits(transcript).replace(/₹/g,' ₹ ').replace(/\b(?:aur|and)\b|और/giu,',')
+    .split(/[,;।\n]+/u).map((part)=>part.trim()).filter(Boolean);
+}
+
+export function parseCounterTranscript(transcript: string,catalog: CounterCatalogItem[]) {
+  const lines: ParsedCounterLine[]=[];
+  const unparsed: string[]=[];
+  for(const evidence of segments(transcript)) {
+    const tokens=evidence.split(/\s+/).filter(Boolean);
+    let quantity=readNumber(tokens,0);
+    let start=quantity?.end ?? 0;
+    const firstUnit=unit(tokens[0] ?? '');
+    if (!quantity && firstUnit && firstUnit.factor!==1) { quantity={value:1,end:0};start=0; }
+    if (!quantity || quantity.value<=0 || !Number.isFinite(quantity.value)) {unparsed.push(evidence);continue;}
+    let spokenUnit='pc',factor=1;
+    const possibleUnit=unit(tokens[start] ?? '');
+    if (possibleUnit && start<tokens.length-1 &&
+      !(possibleUnit.factor!==1 && tokens.length===start+2 && readNumber(tokens,start+1))) {
+      spokenUnit=possibleUnit.name;factor=possibleUnit.factor;start++;
+    }
+    const remainder=tokens.slice(start);
+    let priceStart=-1,priceEnd=-1,priceValue:number|null=null;
+    for(let index=0;index<remainder.length;index++) {
+      const number=readNumber(remainder,index);
+      if (!number || number.end<=index) continue;
+      const followedByCurrency=currency.test(remainder[number.end] ?? '');
+      const atEnd=number.end===remainder.length;
+      if (followedByCurrency || atEnd) {priceStart=index;priceEnd=number.end;
+        priceValue=number.value;}
+      index=number.end-1;
+    }
+    const nameWords=(priceStart>=0?remainder.slice(0,priceStart):remainder)
+      .filter((word)=>!filler.test(word) && !totalWord.test(word) && !perWord.test(word));
+    const spokenName=nameWords.join(' ').trim();
+    if (!spokenName) {unparsed.push(evidence);continue;}
+    const named=catalog.filter((product)=>[product.name,...product.aliases].some((candidate)=>key(candidate)===key(spokenName)));
+    const compatible=named.filter((product)=>conversion(spokenUnit,unit(product.unit_name)?.name??product.unit_name)!==null);
+    const product=compatible.length===1?compatible[0]:null;
+    const suffix=priceEnd>=0?remainder.slice(priceEnd):[];
+    const explicitTotal=suffix.some((word)=>totalWord.test(word)) ||
+      remainder.slice(0,priceStart>=0?priceStart:0).some((word)=>totalWord.test(word));
+    const explicitPer=suffix.some((word)=>perWord.test(word)) ||
+      suffix.some((word)=>unit(word)?.name===spokenUnit);
+    const rateUnit=suffix.map((word)=>unit(word)?.name).find((name)=>name!==undefined);
+    const unitMismatch=Boolean(rateUnit && conversion(rateUnit,spokenUnit)===null);
+    const outputUnit=product?.unit_name ?? (!unitMismatch && rateUnit ? rateUnit : spokenUnit);
+    const normalizedOutputUnit=unit(outputUnit)?.name??outputUnit;
+    const ratio=conversion(spokenUnit,normalizedOutputUnit);
+    const quantityMilli=decimalMilli(quantity.value*factor*(ratio ?? 1));
+    if (!Number.isSafeInteger(quantityMilli) || quantityMilli<=0) {unparsed.push(evidence);continue;}
+    const priceBasis=explicitTotal?'line_total':'per_unit';
+    const spokenPaise=priceValue===null?null:Math.round(priceValue*100);
+    const rateRatio=rateUnit?conversion(normalizedOutputUnit,rateUnit):1;
+    const convertedRate=spokenPaise!==null && rateRatio!==null?spokenPaise*rateRatio:null;
+    const rateNeedsReview=convertedRate!==null && !Number.isInteger(convertedRate);
+    const amount=unitMismatch || rateNeedsReview ? null :
+      spokenPaise===null?product?.price_paise??null:
+      explicitTotal?spokenPaise:convertedRate;
+    if (amount!==null && (!Number.isSafeInteger(amount)||amount<0)) {unparsed.push(evidence);continue;}
+    lines.push({product_id:product?.id??null,product_name:product?.name??spokenName,
+      unit_name:outputUnit,quantity_milli:quantityMilli,price_basis:priceBasis,
+      amount_paise:amount,basis_needs_review:spokenPaise!==null && !explicitTotal && !explicitPer && quantityMilli!==1000,
+      unit_needs_review:unitMismatch || rateNeedsReview,spoken_price:(unitMismatch || rateNeedsReview) && spokenPaise!==null
+        ? `₹${(spokenPaise/100).toFixed(2)} per ${rateUnit}`:null,evidence});
+  }
+  return {lines,unparsed};
+}
