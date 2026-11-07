@@ -862,6 +862,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         const candidates = line.showAllProducts ? candidatePool : candidatePool.slice(0, 12);
         const estimate = lineEstimate(line);
         const billedLine = currentQuote?.lines[index];
+        const hasCallAudio = Boolean(route.params?.callId && line.audioClip && callAudioUntil &&
+          new Date(callAudioUntil).getTime() > Date.now());
         const readyToReview = Boolean(selectedUnit || (line.oneOffApproved && line.search.trim() && line.unitName.trim() && line.gstRate.trim()));
         const pricePerBottle = bottleUnit(line.spokenRateUnit) && metricUnit(line.spokenUnit) === 'l';
         const pricePerLitre = bottleUnit(line.spokenUnit) && metricUnit(line.spokenRateUnit) === 'l';
@@ -873,12 +875,6 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         return <AppCard key={line.key} style={styles.card}>
           <Row><SectionTitle>Item {index + 1}</SectionTitle><AppButton title="Remove" variant="secondary" onPress={() => setLines((current) => current.filter((item) => item.key !== line.key))} /></Row>
           {line.evidence ? <Text style={styles.hint}>Heard: “{line.evidence}” · AI confidence {Math.round((line.confidence ?? 0) * 100)}%</Text> : <Text style={styles.hint}>Added manually</Text>}
-          {route.params?.callId && callAudioUntil && new Date(callAudioUntil).getTime() > Date.now() && line.audioClip ?
-            <AppButton title={playingAudio === String(line.key) ? 'Stop playback' : 'Play this item'} variant="secondary"
-              onPress={() => void playCallAudio(String(line.key), line.audioClip)} /> : null}
-          {sample && !route.params?.callId ? <AppButton
-            title={playingAudio === `memo-${line.key}` ? 'Stop playback' : line.audioClip ? 'Listen to this item' : 'Listen to order audio'}
-            icon="volume" variant="secondary" onPress={() => void playMemoAudio(`memo-${line.key}`, line.audioClip)} /> : null}
           {safeOtherName && otherHearing ? <Row><Text style={styles.hint}>Other transcription heard: “{otherHearing.product_name}”</Text>
             <AppButton title="Use other name" variant="secondary" onPress={() => updateLine(line.key, {
               search: otherHearing.product_name, productId: '', unitId: '', evidence: otherHearing.evidence,
@@ -990,6 +986,17 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
               <Text style={styles.lineTotal}>Item total with tax: {rupees(billedLine.total_paise)}</Text>
             </> : <Text style={styles.hint}>Select the retailer and complete the {line.oneOffApproved ? 'one-off unit and GST rate' : 'catalog product and unit'} to calculate GST and final total.</Text>}
           </View> : <Text style={styles.hint}>Enter a valid quantity, rate and discount to see this item’s total.</Text>}
+          {(sample && !route.params?.callId || hasCallAudio) ?
+            <View style={styles.audioReview}>
+              <Text style={styles.name}>Check this bill line against the recording</Text>
+              {sample && !route.params?.callId ? <AppButton
+                title={playingAudio === `memo-${line.key}` ? 'Stop playback' : line.audioClip ? 'Listen to this item' : 'Listen to order audio'}
+                icon="volume" variant="secondary" onPress={() => void playMemoAudio(`memo-${line.key}`, line.audioClip)} /> : null}
+              {hasCallAudio && line.audioClip ?
+                <AppButton title={playingAudio === String(line.key) ? 'Stop playback' : 'Listen to this item'} icon="volume" variant="secondary"
+                  onPress={() => void playCallAudio(String(line.key), line.audioClip)} /> : null}
+              <Text style={styles.hint}>Check the product, quantity and rate above before marking this item reviewed.</Text>
+            </View> : null}
           {line.rateSource ? <Text style={styles.hint}>Rate source: {line.rateSource}</Text> : null}
           <AppField label="Item instructions" value={line.instructions} onChangeText={(value) => updateLine(line.key, { instructions: value })} multiline />
           <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: line.reviewed, disabled: !readyToReview }} disabled={!readyToReview}
@@ -1056,6 +1063,8 @@ const styles = StyleSheet.create({
   meterBars: { height: 42, flexDirection: 'row', alignItems: 'flex-end', gap: 3 },
   meterBar: { flex: 1, maxWidth: 12, borderRadius: 3 },
   calculation: { backgroundColor: colors.primarySoft, borderRadius: radius.sm, padding: spacing.md, gap: spacing.xs },
+  audioReview: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.sm,
+    padding: spacing.md, gap: spacing.sm, alignItems: 'flex-start' },
   name: { color: colors.ink, fontSize: type.body, fontWeight: '700' },
   lineTotal: { color: colors.primaryDark, fontSize: type.body, fontWeight: '800' },
   total: { color: colors.primaryDark, fontSize: type.heading + 2, fontWeight: '800' }
