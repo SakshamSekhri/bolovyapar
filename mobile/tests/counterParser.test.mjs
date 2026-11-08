@@ -69,6 +69,18 @@ test('comma before an oil price keeps the price with its item',()=>{
     [['चीनी',4000,9000],['महाकोश ऑयल',5000,10000]]);
 });
 
+test('kg and litre in one unpunctuated sentence stay as separate items',()=>{
+  const result=parseCounterTranscript('2 किलो चीनी 45 किलो 1 लीटर तेल 160 लीटर',[]);
+  assert.equal(result.unparsed.length,0);
+  assert.deepEqual(result.lines.map((line)=>[line.product_name,line.unit_name,
+    line.quantity_milli,line.amount_paise,line.unit_needs_review]),
+    [['चीनी','kg',2000,4500,false],['तेल','L',1000,16000,false]]);
+  const withoutRates=parseCounterTranscript('2 kg sugar 45 1 litre oil 160',[]);
+  assert.deepEqual(withoutRates.lines.map((line)=>[line.product_name,line.unit_name,line.amount_paise]),
+    [['sugar','kg',4500],['oil','L',16000]]);
+  assert.equal(withoutRates.lines[0]?.basis_needs_review,true);
+});
+
 test('common ASR kilo spelling remains a weight unit', () => {
   const [line]=parseCounterTranscript('चार किल्लो मैदा 40 रुपये किलो',[]).lines;
   assert.equal(line?.product_name,'मैदा');

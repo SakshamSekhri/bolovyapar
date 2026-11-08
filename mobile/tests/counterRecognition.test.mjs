@@ -50,4 +50,7 @@ test('Whisper checks uncertain drafts and leaves a complete fast draft alone',()
   assert.equal(counterNeedsCloudCheck('2 किलो चना दाल 84 रुपये किलो',[],0.8),false);
   assert.equal(counterNeedsCloudCheck('2 किलो चना दाल',[],0.8),true);
   assert.equal(counterNeedsCloudCheck('2 किलो चना दाल 84 रुपये किलो',[],0.4),true);
+  const mismatch='तीन किलो रुचि तेल 50 रुपये प्रति लीटर';
+  assert.equal(parseCounterTranscript(mismatch,[]).lines[0]?.unit_needs_review,true);
+  assert.equal(counterNeedsCloudCheck(mismatch,[],0.8),false);
 });

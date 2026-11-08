@@ -118,7 +118,12 @@ function segments(transcript: string) {
         for(let at=start+1;at<end;at++) {
           const price=readNumber(tokens,at);
           if(price && price.end<=end &&
-            (currency.test(tokens[at-1]??'') || currency.test(tokens[price.end]??''))) return true;
+            (currency.test(tokens[at-1]??'') || currency.test(tokens[price.end]??'') ||
+              // Android often omits "rupees" and punctuation. A bare amount
+              // after the product, optionally followed by its rate unit,
+              // still finishes this item before the next quantity/unit.
+              at>=start+2 && (price.end===end ||
+                price.end+1===end && Boolean(unit(tokens[price.end]??''))))) return true;
         }
         return false;
       };
@@ -160,7 +165,12 @@ export function parseCounterTranscript(transcript: string,catalog: CounterCatalo
       const followedByCurrency=currency.test(remainder[number.end] ?? '');
       const precededByCurrency=currency.test(remainder[index-1] ?? '');
       const atEnd=number.end===remainder.length;
-      if (followedByCurrency || precededByCurrency || atEnd) {priceStart=precededByCurrency?index-1:index;priceEnd=number.end;
+      const followedByRateUnit=index>0 && (number.end+1===remainder.length &&
+        Boolean(unit(remainder[number.end]??'')) || number.end+2===remainder.length &&
+        perWord.test(remainder[number.end]??'') && Boolean(unit(remainder[number.end+1]??'')));
+      if ((followedByCurrency || precededByCurrency || atEnd || followedByRateUnit) &&
+        (!followedByRateUnit || priceStart<0)) {
+        priceStart=precededByCurrency?index-1:index;priceEnd=number.end;
         priceValue=number.value;}
       index=number.end-1;
     }
@@ -256,6 +266,11 @@ export function selectCounterRecognition(
 }
 
 export function counterNeedsCloudCheck(text:string,catalog:CounterCatalogItem[],confidence:number) {
-  const quality=counterTranscriptQuality(text,catalog);
-  return quality.needsReview || confidence>0 && confidence<0.55;
+  const parsed=parseCounterTranscript(text,catalog);
+  if(!parsed.lines.length || parsed.unparsed.length || parsed.lines.some((line)=>
+    line.amount_paise===null && !line.unit_needs_review)) return true;
+  // A clear kg-versus-litre or whole-line-versus-unit conflict requires the
+  // shopkeeper's choice, not another transcription of the same recording.
+  if(parsed.lines.some((line)=>line.unit_needs_review || line.basis_needs_review)) return false;
+  return confidence>0 && confidence<0.55;
 }

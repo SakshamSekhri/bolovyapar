@@ -39,6 +39,10 @@ const blank=():CounterDraftLine=>({id:randomUUID(),productId:null,name:'',unit:'
   spokenPrice:null,evidence:''});
 const normalized=(value:string)=>value.normalize('NFKC').toLocaleLowerCase('en-IN').trim().replace(/\s+/g,' ');
 const sameUnit=(a:string,b:string)=>normalized(a)===normalized(b);
+const spokenRate=(value:string|null)=>{
+  const parts=/^₹(\d+(?:\.\d{2})?) per (.+)$/u.exec(value??'');
+  return parts?{amount:parts[1]!,unit:parts[2]!}:null;
+};
 
 export function CounterScreen({navigation}:Props) {
   const {session,account}=useAuth();
@@ -511,6 +515,7 @@ export function CounterScreen({navigation}:Props) {
       {!lines.length?<Text style={styles.hint}>No items yet. Record a bill, type a phrase, or add a line manually.</Text>:null}
       {lines.map((line,index)=>{
         const amounts=itemAmounts(line);
+        const rate=spokenRate(line.spokenPrice);
         const matches=catalog.filter((product)=>[product.name,...product.aliases]
           .some((alias)=>normalized(alias)===normalized(line.name)) && sameUnit(product.unit_name,line.unit));
         return <View key={line.id} style={styles.item}>
@@ -531,7 +536,14 @@ export function CounterScreen({navigation}:Props) {
             <View style={styles.field}><AppField label="Discount %" value={line.discount}
               keyboardType="decimal-pad" onChangeText={(value)=>editLine(line.id,{discount:value})} /></View></View>
           {line.basisNeedsReview?<Text style={styles.warning}>Was ₹{line.amount} for each unit or for this whole line? Tap one option.</Text>:null}
-          {line.unitNeedsReview?<Text style={styles.warning}>Heard {line.spokenPrice}. Check the packaging size and enter the correct price for {line.unit}.</Text>:null}
+          {line.unitNeedsReview?<View style={styles.reviewBox}>
+            <Text style={styles.warning}>You said {line.quantity} {line.unit} at {line.spokenPrice}.
+              The quantity and rate use different units, so there is no safe total yet.</Text>
+            {rate && !sameUnit(rate.unit,line.unit)?<AppButton title={`I meant ${line.quantity} ${rate.unit}`}
+              variant="secondary" onPress={()=>editLine(line.id,{unit:rate.unit,amount:rate.amount,
+                productId:null,priceBasis:'per_unit',basisNeedsReview:false,unitNeedsReview:false})} />:null}
+            <Text style={styles.hint}>Otherwise, enter the price per {line.unit} above. No automatic unit conversion is assumed.</Text>
+          </View>:null}
           <Row><Choice title="Price per unit" selected={line.priceBasis==='per_unit'&&!line.basisNeedsReview}
             onPress={()=>editLine(line.id,{priceBasis:'per_unit',basisNeedsReview:false})} />
             <Choice title="Price for whole line" selected={line.priceBasis==='line_total'&&!line.basisNeedsReview}
@@ -659,6 +671,8 @@ const styles=StyleSheet.create({
   micFill:{height:6,borderRadius:3,backgroundColor:colors.primary},
   rowBetween:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:spacing.sm},
   item:{borderWidth:1,borderColor:colors.border,borderRadius:radius.md,padding:spacing.md,gap:spacing.md,backgroundColor:'#FBFDFB'},
+  reviewBox:{borderWidth:1,borderColor:colors.amber,borderRadius:radius.sm,
+    padding:spacing.md,gap:spacing.sm,backgroundColor:colors.amberSoft},
   itemTitle:{fontSize:type.body,fontWeight:'800',color:colors.ink},fields:{flexDirection:'row',flexWrap:'wrap',gap:spacing.md},
   field:{flexGrow:1,flexBasis:155,minWidth:130},lineTotal:{fontSize:type.heading,fontWeight:'800',color:colors.primaryDark},
   catalogRow:{borderTopWidth:1,borderTopColor:colors.border,paddingTop:spacing.md,gap:spacing.xs,marginTop:spacing.sm},
