@@ -60,8 +60,8 @@ export type VoiceResult = { speech: { transcript: string; language_code: string 
   alternative_speech: { transcript: string; language_code: string | null; provider: string } | null;
   alternative_extraction: VoiceExtraction | null; alternative_matched: VoiceMatch | null;
   extraction: VoiceExtraction; matched: VoiceMatch;
-  audio_clips?: ({ start_sec: number; end_sec: number } | null)[];
-  alternative_audio_clips?: ({ start_sec: number; end_sec: number } | null)[] | null;
+  audio_clips?: ({ start_sec: number; end_sec: number; approximate?: boolean } | null)[];
+  alternative_audio_clips?: ({ start_sec: number; end_sec: number; approximate?: boolean } | null)[] | null;
   speech_ranges?: { start_sec: number; end_sec: number }[];
   consent_recorded_at: string; audio_retained: boolean };
 

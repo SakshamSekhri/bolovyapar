@@ -67,7 +67,7 @@ function readNumber(tokens: string[], start: number): { value: number; end: numb
   const first = tokens[start]?.toLocaleLowerCase('en-IN');
   if (!first) return null;
   if (/^\d+(?:[.]\d{1,3})?$/.test(first)) return { value:Number(first),end:start+1 };
-  const fraction=first==='साढ़े'||first==='sade'||first==='saadhe'?'half':
+  const fraction=['साढ़े','साढ़े','साढे','साडे','sade','saade','saadhe','sadhe'].includes(first)?'half':
     first==='पौने'||first==='paune'?'quarter_before':
     first==='सवा'||first==='sawa'?'quarter_after':
     first==='डेढ़'||first==='dedh'?'one_half':
@@ -105,7 +105,11 @@ function conversion(from: string,to: string) {
   return null;
 }
 function segments(transcript: string) {
-  const raw=normalizeDigits(transcript).replace(/₹/g,' ₹ ').replace(/\b(?:aur|and)\b|और/giu,',')
+  // Android may render spoken "साढ़े नौ किलो" as a clock time. Convert only
+  // when a physical quantity unit follows; a bare time stays ambiguous.
+  const quantityText=normalizeDigits(transcript).replace(/(?<!\d)(\d{1,2}):30(?=\s+(?:kg|kilo|kilos|kilogram|gram|gm|g|litre|liter|ltr|l|ml|किलो|किल्लो|किलोग्राम|ग्राम|लीटर|लिटर|मिलीलीटर)(?:\s|[,;।]|$))/giu,
+    (_, whole:string) => `${whole}.5`);
+  const raw=quantityText.replace(/₹/g,' ₹ ').replace(/\b(?:aur|and)\b|और/giu,',')
     .split(/[,;।\n]+/u).map((part)=>part.trim()).filter(Boolean);
   const joined:string[]=[];
   for(const part of raw) {

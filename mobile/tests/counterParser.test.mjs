@@ -106,3 +106,14 @@ test('spoken fractions and round-hundred prices preserve the intended values',()
   assert.equal(parseCounterTranscript('1 किलो चावल डेढ़ 100 रुपये किलो',[]).lines[0]?.amount_paise,15000);
   assert.equal(parseCounterTranscript('1 किलो चावल सवा 100 रुपये किलो',[]).lines[0]?.amount_paise,12500);
 });
+
+test('spoken साढ़े नौ and the Android 9:30 quantity rendering both mean 9.5 kg',()=>{
+  for(const heard of ['साढ़े नौ किलो चावल 80 रुपये किलो',
+    'साडे नौ किलो चावल 80 रुपये किलो','9:30 किलो चावल 80 रुपये किलो']) {
+    const [line]=parseCounterTranscript(heard,[]).lines;
+    assert.equal(line?.quantity_milli,9500,heard);
+    assert.equal(line?.unit_name,'kg',heard);
+    assert.equal(line?.amount_paise,8000,heard);
+  }
+  assert.equal(parseCounterTranscript('9:30 बजे दुकान खोलो',[]).lines.length,0);
+});

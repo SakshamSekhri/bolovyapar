@@ -39,7 +39,8 @@ export function speechPlaybackRanges(words: SpeechResult['words']) {
     end_sec: Math.round(range.end_sec * 10) / 10 }));
 }
 
-export function itemPlaybackClips(items: { evidence: string; product_name?: string }[], words: SpeechResult['words'], ranges: PlaybackRange[]) {
+export function itemPlaybackClips(items: { evidence: string; product_name?: string }[], words: SpeechResult['words'],
+  ranges: PlaybackRange[], approximateWordTimes = false): (PlaybackRange & { approximate?: boolean } | null)[] {
   const exact = items.map((item) => evidenceClip(item.evidence, words));
   const normalized = (value: string) => value.normalize('NFKC').toLocaleLowerCase('en-IN')
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
@@ -50,19 +51,39 @@ export function itemPlaybackClips(items: { evidence: string; product_name?: stri
     const matches = heard.flatMap((_, index) => name.every((token, offset) => heard[index + offset] === token) ? [index] : []);
     return matches.length === 1 ? matches[0]! : -1;
   });
+  const activeSeconds = ranges.reduce((sum, range) => sum + Math.max(0, range.end_sec - range.start_sec), 0);
+  const weights = items.map((item) => Math.max(2, Math.min(16, normalized(item.evidence).split(/\s+/u).filter(Boolean).length)));
+  const weightTotal = weights.reduce((sum, weight) => sum + weight, 0);
+  const activeTime = (seconds: number) => {
+    let remaining = seconds;
+    for (const range of ranges) {
+      const duration = range.end_sec - range.start_sec;
+      if (remaining <= duration) return range.start_sec + remaining;
+      remaining -= duration;
+    }
+    return ranges.at(-1)?.end_sec ?? 0;
+  };
+  let weightBefore = 0;
+  const estimated = weights.map((weight) => {
+    const start_sec = activeTime(activeSeconds * weightBefore / weightTotal);
+    weightBefore += weight;
+    const end_sec = activeTime(activeSeconds * weightBefore / weightTotal);
+    return end_sec - start_sec >= 0.3 ? { start_sec: Math.round(start_sec * 10) / 10,
+      end_sec: Math.round(end_sec * 10) / 10, approximate: true } : null;
+  });
   // A pause between each spoken item gives an unambiguous sequential clip even
   // when Whisper's words differ from the chosen backup transcription.
   return exact.map((clip, index) => {
-    if (clip) return clip;
+    if (clip) return approximateWordTimes ? { ...clip, approximate: true } : clip;
     if (ranges.length === items.length) return ranges[index] ?? null;
     const anchor = anchors[index]!;
-    if (anchor < 0 || !words) return null;
+    if (anchor < 0 || !words) return estimated[index] ?? null;
     const next = anchors.slice(index + 1).find((value) => value > anchor);
     const start_sec = Math.max(0, words[anchor]!.start - 1.4);
     const end_sec = Math.min(words.at(-1)!.end, words[anchor]!.end + 3.5,
       next === undefined ? Infinity : words[next]!.start - 0.1);
     return end_sec > start_sec ? { start_sec: Math.round(start_sec * 10) / 10,
-      end_sec: Math.round(end_sec * 10) / 10 } : null;
+      end_sec: Math.round(end_sec * 10) / 10, approximate: approximateWordTimes } : estimated[index] ?? null;
   });
 }
 
@@ -142,8 +163,9 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   logger.info({ wordCount: timedWords?.length ?? 0, clientRangeCount: sample.playbackRanges?.length ?? 0,
     detectedRangeCount: detectedRanges.length,
     playbackRangeCount: speechRanges.length, elapsedMs: Date.now() - startedAt }, 'Voice playback ranges ready');
-  const clips = itemPlaybackClips(extraction.items, timedWords, speechRanges);
-  const alternativeClips = alternativeExtraction ? itemPlaybackClips(alternativeExtraction.items, timedWords, speechRanges) : null;
+  const clips = itemPlaybackClips(extraction.items, timedWords, speechRanges, speech.approximateWordTimes);
+  const alternativeClips = alternativeExtraction ? itemPlaybackClips(alternativeExtraction.items, timedWords,
+    speechRanges, speech.approximateWordTimes) : null;
   const publicSpeech = { ...speech };
   delete publicSpeech.words;
   const publicAlternative = alternativeSpeech ? { ...alternativeSpeech } : null;

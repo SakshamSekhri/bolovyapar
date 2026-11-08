@@ -7,10 +7,12 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.ToneGenerator
+import android.media.audiofx.LoudnessEnhancer
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.net.Uri
+import android.util.Log
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.ReactPackage
@@ -26,6 +28,7 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
   private val toneHandler = Handler(Looper.getMainLooper())
   private var ringback: ToneGenerator? = null
   private var reviewPlayer: MediaPlayer? = null
+  private var reviewEnhancer: LoudnessEnhancer? = null
   private var reviewPromise: Promise? = null
   private var reviewRanges: List<Pair<Int, Int>> = emptyList()
   private var reviewRangeIndex = 0
@@ -61,6 +64,8 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
 
   private fun finishReview(error: Exception? = null) {
     toneHandler.removeCallbacks(reviewTick)
+    try { reviewEnhancer?.release() } catch (_: Exception) { }
+    reviewEnhancer = null
     val player = reviewPlayer
     reviewPlayer = null
     try { player?.stop() } catch (_: Exception) { }
@@ -180,8 +185,17 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
       player.setOnPreparedListener {
         try {
           if (reviewPlayer !== player) return@setOnPreparedListener
+          try {
+            reviewEnhancer = LoudnessEnhancer(player.audioSessionId).apply {
+              setTargetGain(600)
+              enabled = true
+            }
+          } catch (_: Exception) { /* Some devices do not support this optional effect. */ }
           if (segments.isNotEmpty()) player.seekTo(segments[0].first)
           else player.start()
+          toneHandler.postDelayed({
+            if (reviewPlayer === player) Log.i("BoloReviewAudio", "route=${route(player.routedDevice)}")
+          }, 400)
           toneHandler.post(reviewTick)
         } catch (error: Exception) { finishReview(error) }
       }

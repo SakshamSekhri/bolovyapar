@@ -6,6 +6,7 @@ export type AudioSample = { buffer: Buffer; mimeType: string; filename: string; 
   playbackRanges?: { start_sec: number; end_sec: number }[] };
 export type SpeechResult = { transcript: string; language_code: string | null; provider: string;
   words?: { word: string; start: number; end: number }[];
+  approximateWordTimes?: boolean;
   quality?: { avgLogprob: number | null; maxCompressionRatio: number | null; maxNoSpeechProb: number | null } };
 export interface SpeechProvider { transcribe(sample: AudioSample, keyterms: string[]): Promise<SpeechResult> }
 
@@ -70,23 +71,44 @@ export class SarvamSpeechProvider implements SpeechProvider {
     if (sample.source === 'call' || sample.source === 'memo') {
       const parts = await segmentCallAudio(sample);
       const results: SpeechResult[] = [];
-      for (const part of parts) results.push(await this.transcribe(part, keyterms));
+      let offset = 0;
+      for (const part of parts) {
+        const result = await this.transcribe(part, keyterms);
+        results.push({ ...result, words: result.words?.map((word) => ({
+          ...word, start: word.start + offset, end: word.end + offset
+        })) });
+        offset += Math.max(0, (part.buffer.length - 44) / 32000);
+      }
       return { transcript: results.map((result) => result.transcript).join('\n').slice(0, 10000),
         language_code: results.find((result) => result.language_code)?.language_code ?? null,
-        provider: 'sarvam:saaras:v4' };
+        provider: 'sarvam:saaras:v4', approximateWordTimes: true,
+        words: results.flatMap((result) => result.words ?? []) };
     }
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(sample.buffer)], { type: sample.mimeType }), sample.filename);
     form.append('model', 'saaras:v4');
     form.append('language_code', 'unknown');
+    form.append('with_timestamps', 'true');
     if (keyterms.length) form.append('keyterms', JSON.stringify(keyterms.slice(0, 50)));
     const response = await fetch('https://api.sarvam.ai/speech-to-text', {
       method: 'POST', headers: { 'api-subscription-key': env.SARVAM_API_KEY }, body: form,
       signal: AbortSignal.timeout(45000)
     });
-    const data = z.object({ transcript: z.string(), language_code: z.string().nullable().optional() }).parse(await providerResponse(response, 'Sarvam'));
+    const data = z.object({ transcript: z.string(), language_code: z.string().nullable().optional(),
+      timestamps: z.object({ words: z.array(z.string()), start_time_seconds: z.array(z.number()),
+        end_time_seconds: z.array(z.number()) }).nullable().optional() }).parse(await providerResponse(response, 'Sarvam'));
     if (!data.transcript.trim()) throw new Error('No speech was recognized. Please record a clearer sample.');
-    return { transcript: data.transcript.trim().slice(0, 10000), language_code: data.language_code ?? null, provider: 'sarvam:saaras:v4' };
+    const timedWords = data.timestamps?.words.flatMap((phrase, index) => {
+      const start = data.timestamps?.start_time_seconds[index];
+      const end = data.timestamps?.end_time_seconds[index];
+      if (start === undefined || end === undefined || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) return [];
+      const tokens = phrase.trim().split(/\s+/u).filter(Boolean);
+      return tokens.map((word, position) => ({ word,
+        start: start + (end - start) * position / tokens.length,
+        end: start + (end - start) * (position + 1) / tokens.length }));
+    }) ?? [];
+    return { transcript: data.transcript.trim().slice(0, 10000), language_code: data.language_code ?? null,
+      provider: 'sarvam:saaras:v4', words: timedWords, approximateWordTimes: true };
   }
 }
 

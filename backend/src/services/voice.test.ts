@@ -37,8 +37,11 @@ test('review playback skips a five-second pause and keeps item clips separate', 
   assert.ok(ranges[1]!.start_sec > 6);
   const clips = itemPlaybackClips([{ evidence: 'पहला उत्पाद' }, { evidence: 'दूसरा उत्पाद' }], undefined, ranges);
   assert.deepEqual(clips, ranges);
-  assert.deepEqual(itemPlaybackClips([{ evidence: 'पहला' }, { evidence: 'दूसरा' }, { evidence: 'तीसरा' }], undefined, ranges),
-    [null, null, null]);
+  const estimated = itemPlaybackClips([{ evidence: 'पहला' }, { evidence: 'दूसरा' },
+    { evidence: 'तीसरा' }], undefined, ranges);
+  assert.equal(estimated.length, 3);
+  assert.ok(estimated.every((clip) => clip && clip.approximate && clip.end_sec > clip.start_sec));
+  assert.ok(estimated[0]!.end_sec < estimated[2]!.start_sec);
   const anchored = itemPlaybackClips([{ evidence: '', product_name: 'मैदा' },
     { evidence: '', product_name: 'तेल' }], [
     { word: 'दो', start: 0, end: 0.2 }, { word: 'किलो', start: 0.3, end: 0.5 },
@@ -48,6 +51,20 @@ test('review playback skips a five-second pause and keeps item clips separate', 
   ], []);
   assert.ok(anchored[0] && anchored[0].end_sec < 2.6);
   assert.ok(anchored[1] && anchored[1].start_sec < 2.6);
+});
+
+test('item audio uses chosen transcription timing when Whisper words differ', () => {
+  const chosenWords = [
+    { word: 'दो', start: 0, end: 0.4 }, { word: 'किलो', start: 0.4, end: 0.8 },
+    { word: 'चीनी', start: 0.8, end: 1.2 }, { word: 'अस्सी', start: 1.2, end: 1.6 },
+    { word: 'पाँच', start: 6, end: 6.3 }, { word: 'किलो', start: 6.3, end: 6.6 },
+    { word: 'सूजी', start: 6.6, end: 7 }, { word: 'सौ', start: 7, end: 7.4 }
+  ];
+  const clips = itemPlaybackClips([{ evidence: 'दो किलो चीनी अस्सी', product_name: 'चीनी' },
+    { evidence: 'पाँच किलो सूजी सौ', product_name: 'सूजी' }], chosenWords,
+  [{ start_sec: 0, end_sec: 2 }, { start_sec: 6, end_sec: 8 }], true);
+  assert.ok(clips[0] && clips[0].approximate && clips[0].end_sec < 4);
+  assert.ok(clips[1] && clips[1].approximate && clips[1].start_sec >= 5);
 });
 
 test('review chooses an analyzed long pause when the phone meter produced one continuous range', () => {

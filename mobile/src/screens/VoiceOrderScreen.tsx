@@ -31,7 +31,7 @@ type Line = { key: number; search: string; productId: string; unitId: string; qu
   oneOffApproved: boolean; unitName: string; spokenRateUnit: string; gstRate: string; hsnCode: string;
   spokenQuantity: number | null; spokenUnit: string; spokenRate: number | null; bottleSizeLitres: string;
   suggestions: { product_id: string; name: string; score: number }[]; spokenName: string; aliasDismissed: boolean;
-  audioClip: { start_sec: number; end_sec: number } | null };
+  audioClip: { start_sec: number; end_sec: number; approximate?: boolean } | null };
 const blankLine = (key: number): Line => ({ key, search: '', productId: '', unitId: '', quantity: '', rate: '', discount: '0',
   rateSource: null, instructions: '', evidence: '', confidence: null, issues: [], reviewed: false, showAllProducts: false,
   oneOffApproved: false, unitName: '', spokenRateUnit: '', gstRate: '', hsnCode: '', suggestions: [],
@@ -1060,8 +1060,11 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
             <View style={styles.audioReview}>
               <Text style={styles.name}>Check this bill line against the recording</Text>
               {sample && !route.params?.callId && line.audioClip ? <AppButton
-                title={playingAudio === `memo-${line.key}` ? 'Stop playback' : 'Listen to this item'}
+                title={playingAudio === `memo-${line.key}` ? 'Stop playback' :
+                  line.audioClip.approximate ? 'Listen to this item (approx.)' : 'Listen to this item'}
                 icon="volume" variant="secondary" onPress={() => void playMemoAudio(`memo-${line.key}`, line.audioClip)} /> : null}
+              {sample && !route.params?.callId && line.audioClip?.approximate ?
+                <Text style={styles.hint}>This section is estimated from the recording. Use the full recording if the item boundary sounds wrong.</Text> : null}
               {sample && !route.params?.callId && !line.audioClip ?
                 <Text style={styles.hint}>A short clip for this item is unavailable. Play the recording above to check it.</Text> : null}
               {hasCallAudio && line.audioClip ?
