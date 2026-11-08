@@ -44,6 +44,20 @@ const spokenRate=(value:string|null)=>{
   return parts?{amount:parts[1]!,unit:parts[2]!}:null;
 };
 
+function CounterMicMeter() {
+  // Keep frequent volume updates inside this tiny view. Re-rendering the
+  // entire bill for every microphone sample makes long bills feel laggy.
+  const [level,setLevel]=useState(0);
+  useSpeechRecognitionEvent('volumechange',(event)=>
+    setLevel(Math.max(0,Math.min(1,(event.value+1)/9))));
+  return <View style={styles.micFeedback}>
+    <Text style={styles.hint}>Microphone {level<0.12?'· speak a little closer':level>0.85?
+      '· move slightly away':'· hearing you'}</Text>
+    <View style={styles.micTrack}><View style={[styles.micFill,
+      {width:`${Math.max(4,Math.round(level*100))}%`}]} /></View>
+  </View>;
+}
+
 export function CounterScreen({navigation}:Props) {
   const {session,account}=useAuth();
   const recorder=useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY,numberOfChannels:1,
@@ -53,7 +67,6 @@ export function CounterScreen({navigation}:Props) {
   const recordStarted=useRef(0);
   const [recording,setRecording]=useState(false);
   const [fastRecording,setFastRecording]=useState(false),[liveText,setLiveText]=useState('');
-  const [micLevel,setMicLevel]=useState(0);
   const micPulse=useRef(new Animated.Value(1)).current;
   const [cloudSuggestion,setCloudSuggestion]=useState<{text:string;ids:string[]}|null>(null);
   const fastActive=useRef(false),fastSegments=useRef<string[]>([]),fastPartial=useRef('');
@@ -150,9 +163,6 @@ export function CounterScreen({navigation}:Props) {
   useSpeechRecognitionEvent('audioend',(event)=>{
     if(fastActive.current) fastAudioUri.current=event.uri;
   });
-  useSpeechRecognitionEvent('volumechange',(event)=>{
-    if(fastActive.current) setMicLevel(Math.max(0,Math.min(1,(event.value+1)/9)));
-  });
   useSpeechRecognitionEvent('error',(event)=>{
     if(fastActive.current && !fastSegments.current.length && !fastPartial.current)
       setError(`Live recognition: ${event.message || event.error}. Try long recording if needed.`);
@@ -160,7 +170,6 @@ export function CounterScreen({navigation}:Props) {
   useSpeechRecognitionEvent('end',()=>{
     if(!fastActive.current) return;
     fastActive.current=false;setFastRecording(false);
-    setMicLevel(0);
     const value=[...fastSegments.current,fastPartial.current].filter(Boolean).join(', ').trim();
     setLiveText('');
     const uri=fastAudioUri.current;
@@ -239,7 +248,7 @@ export function CounterScreen({navigation}:Props) {
       const permission=await ExpoSpeechRecognitionModule.requestPermissionsAsync();
       if(!permission.granted) throw new Error('Allow microphone access to dictate a bill');
       fastSegments.current=[];fastPartial.current='';fastAudioUri.current=null;fastConfidence.current=-1;
-      setLiveText('');setMicLevel(0);setCloudSuggestion(null);setError(null);setNotice(null);
+      setLiveText('');setCloudSuggestion(null);setError(null);setNotice(null);
       fastActive.current=true;setFastRecording(true);
       ExpoSpeechRecognitionModule.start({lang:'hi-IN',interimResults:true,continuous:true,maxAlternatives:3,
         contextualStrings:[...catalog.flatMap((product)=>[product.name,...product.aliases]),
@@ -483,12 +492,7 @@ export function CounterScreen({navigation}:Props) {
           <Text style={styles.voiceSubtitle}>{fastRecording||recording?'Listening now · tap when done':
             'One tap to start, one tap to finish'}</Text></View>
       </Pressable></Animated.View>
-      {fastRecording?<View style={styles.micFeedback}>
-        <Text style={styles.hint}>Microphone {micLevel<0.12?'· speak a little closer':micLevel>0.85?
-          '· move slightly away':'· hearing you'}</Text>
-        <View style={styles.micTrack}><View style={[styles.micFill,
-          {width:`${Math.max(4,Math.round(micLevel*100))}%`}]} /></View>
-      </View>:null}
+      {fastRecording?<CounterMicMeter />:null}
       {liveText?<View style={styles.item}><Text style={styles.itemTitle}>Live: {liveText}</Text>
         {livePreview?.lines.map((line,index)=><Text key={index} style={styles.hint}>
           {line.product_name} · {line.quantity_milli/1000} {line.unit_name==='pc'?'piece':line.unit_name} · {line.amount_paise===null?'Price missing':`₹${(line.amount_paise/100).toFixed(2)}`}
