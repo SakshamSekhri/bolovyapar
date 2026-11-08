@@ -172,7 +172,7 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
       reviewPlayer = player
       reviewPromise = promise
       player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
       if (uri.startsWith("https://")) player.setDataSource(uri)
       else player.setDataSource(context, Uri.parse(uri))
       val speaker = manager().getDevices(AudioManager.GET_DEVICES_OUTPUTS)

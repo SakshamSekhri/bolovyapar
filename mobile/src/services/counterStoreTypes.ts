@@ -10,6 +10,7 @@ export type PendingCounterSale = { id: string; input: CounterSaleInput;
   createdAt: string; lastError: string | null };
 export type CounterStore = {
   saveCatalog: (userId: string,products: CounterProduct[])=>Promise<void>;
+  patchCatalog: (userId: string,products: CounterProduct[])=>Promise<void>;
   loadCatalog: (userId: string)=>Promise<CounterProduct[]>;
   saveHeld: (userId: string,bill: HeldCounterBill)=>Promise<void>;
   held: (userId: string)=>Promise<HeldCounterBill[]>;

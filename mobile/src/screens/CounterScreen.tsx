@@ -73,6 +73,7 @@ export function CounterScreen({navigation}:Props) {
   const fastConfidence=useRef(-1);
   const fastAudioUri=useRef<string|null>(null);
   const billGeneration=useRef(0);
+  const checkoutInProgress=useRef(false);
   const [recordedSeconds,setRecordedSeconds]=useState(0);
   const [consent,setConsent]=useState(false),[transcribing,setTranscribing]=useState(false);
   const [catalog,setCatalog]=useState<CounterProduct[]>([]);
@@ -193,6 +194,7 @@ export function CounterScreen({navigation}:Props) {
   const ready=lines.length>0 && lines.every((line,index)=>line.name.trim() && line.unit.trim() &&
     totals[index]!==null && !line.basisNeedsReview && !line.unitNeedsReview) &&
     (paymentMethod==='cash' || (isSupplier?Boolean(retailerContactId):Boolean(customerId)));
+  useEffect(()=>{if(!lines.length)checkoutInProgress.current=false;},[lines.length]);
 
   function editLine(id:string,changes:Partial<CounterDraftLine>) {
     setLines((current)=>current.map((line)=>line.id===id?{...line,...changes}:line));
@@ -336,14 +338,16 @@ export function CounterScreen({navigation}:Props) {
     if(!session) return;
     try {
       const result=await counterApi.checkout(session.access_token,input);
-      await counterStore.removeSale(userId,input.id);
-      setPending(await counterStore.pendingSales(userId));
       setLastSale(result.sale);setSales((current)=>[result.sale,...current.filter((sale)=>sale.id!==result.sale.id)]);
       if(result.products.length) {
-        const fresh=(await counterApi.products(session.access_token)).products;
-        setCatalog(fresh);await counterStore.saveCatalog(userId,fresh);
+        const changed=new Map(result.products.map((product)=>[product.id,product]));
+        setCatalog((current)=>current.map((product)=>changed.has(product.id)?
+          {...product,...changed.get(product.id)}:product));
+        void counterStore.patchCatalog(userId,result.products).catch(()=>undefined);
       }
       setNotice(`Receipt #${result.sale.receipt_number} saved. ${input.payment_method==='cash'?'Cash recorded.':'Credit added to khata.'}`);
+      await counterStore.removeSale(userId,input.id);
+      setPending((current)=>current.filter((sale)=>sale.id!==input.id));
     } catch(cause) {
       const problem=cause instanceof CounterApiError && cause.status<500
         ? `Needs review: ${cause.message}`:errorText(cause);
@@ -377,6 +381,9 @@ export function CounterScreen({navigation}:Props) {
   }
   async function checkout(method:'cash'|'credit') {
     if(!userId || !ready) {setError('Check each product, quantity and price before checkout.');return;}
+    if(checkoutInProgress.current)return;
+    checkoutInProgress.current=true;
+    let saved=false;
     const input:CounterSaleInput={id:randomUUID(),payment_method:method,
       customer_id:method==='credit'&&!isSupplier?customerId:null,
       retailer_contact_id:method==='credit'&&isSupplier?retailerContactId:null,
@@ -388,13 +395,21 @@ export function CounterScreen({navigation}:Props) {
           :{price_basis:'line_total' as const,line_total_paise:money(line.amount)})}))};
     try {
       await counterStore.queueSale(userId,input);
-      if(activeHeldId) await counterStore.removeHeld(userId,activeHeldId);
+      saved=true;
+      const heldId=activeHeldId;
       billGeneration.current++;setCloudSuggestion(null);
-      setPending(await counterStore.pendingSales(userId));setHeld(await counterStore.held(userId));
+      setPending((current)=>current.some((sale)=>sale.id===input.id)?current:[...current,
+        {id:input.id,input,createdAt:new Date().toISOString(),lastError:null}]);
+      if(heldId)setHeld((current)=>current.filter((bill)=>bill.id!==heldId));
       setLines([]);setActiveHeldId(null);setCustomerId(null);setRetailerContactId(null);
       setNotice('Sale saved on this device. Ready for the next customer; syncing receipt and stock.');setError(null);
-      void syncSale(input);
+      void (async()=>{
+        if(heldId)try {await counterStore.removeHeld(userId,heldId);}
+          catch {setError('Sale saved, but the held bill could not be removed from local storage.');}
+        await syncSale(input);
+      })();
     } catch(cause){setError(`Could not save the sale on this device: ${errorText(cause)}`);}
+    finally {if(!saved)checkoutInProgress.current=false;}
   }
 
   function clearProductForm() {setProductEditId(null);setProductName('');setProductUnit('pc');

@@ -12,6 +12,10 @@ function write(userId:string,data:Data) {localStorage.setItem(key(userId),JSON.s
 
 export const counterStore:CounterStore={
   async saveCatalog(userId,products) {const data=read(userId);data.catalog=products;write(userId,data);},
+  async patchCatalog(userId,products) {if(!products.length)return;const data=read(userId);
+    const updates=new Map(products.map((product)=>[product.id,product]));
+    data.catalog=data.catalog.map((product)=>updates.has(product.id)?
+      {...product,...updates.get(product.id)}:product);write(userId,data);},
   async loadCatalog(userId) {return read(userId).catalog;},
   async saveHeld(userId,bill) {const data=read(userId);data.held=[bill,...data.held.filter((item)=>item.id!==bill.id)];write(userId,data);},
   async held(userId) {return read(userId).held.sort((a,b)=>b.savedAt.localeCompare(a.savedAt));},

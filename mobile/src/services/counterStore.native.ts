@@ -37,6 +37,18 @@ export const counterStore: CounterStore={
       }
     });
   },
+  async patchCatalog(userId,products) {
+    if(!products.length)return;
+    const connection=await db();
+    for(const product of products) {
+      const row=await connection.getFirstAsync<{payload:string}>(
+        'select payload from catalog where user_id=? and id=?',userId,product.id);
+      if(!row)continue;
+      const merged={...(JSON.parse(row.payload) as CounterProduct),...product};
+      await connection.runAsync('update catalog set payload=?,name_key=? where user_id=? and id=?',
+        JSON.stringify(merged),key(merged.name),userId,product.id);
+    }
+  },
   async loadCatalog(userId) {
     const rows=await(await db()).getAllAsync<{payload:string}>(
       'select payload from catalog where user_id=? order by name_key',userId);
