@@ -614,11 +614,11 @@ export function matchExtraction(extraction: Extraction, transcript: string, prod
     if (spokenBasis === 'line_total' && quantity !== null && item.spoken_total !== null &&
       item.spoken_total !== undefined) {
       const totalPaise = scaled(item.spoken_total, 100, 2, true);
-      if (totalPaise !== null && BigInt(totalPaise) * 1000n % BigInt(quantity) === 0n) {
-        const impliedRate = BigInt(totalPaise) * 1000n / BigInt(quantity);
+      if (totalPaise !== null) {
+        const impliedRate = (BigInt(totalPaise) * 1000n + BigInt(quantity) / 2n) / BigInt(quantity);
         if (impliedRate <= BigInt(Number.MAX_SAFE_INTEGER)) {
           rate = Number(impliedRate); rateSource = 'spoken';
-          issues.push(`Spoken line total ₹${item.spoken_total} for ${item.quantity} ${item.unit_name}; implied unit rate needs review`);
+          issues.push(`Spoken line total ₹${item.spoken_total} for ${item.quantity} ${item.unit_name}; check the whole-line price before billing`);
         }
       }
     }

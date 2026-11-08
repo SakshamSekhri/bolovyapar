@@ -170,8 +170,10 @@ export async function renderOrderPdf(snapshot: Snapshot): Promise<Uint8Array> {
     lines(line.hsn_code || '-', 287, cursor - 17, 42, 2, 8);
     const unitLabel = displayUnit(value(line.unit_name));
     lines(displayQuantity(Number(line.quantity_milli), value(line.unit_name)), 337, cursor - 17, 49, 2, 8);
-    rightText(rupees(line.rate_paise), 444, cursor - 13, 7.2);
-    if (['kg', 'g', 'L', 'ml'].includes(unitLabel)) rightText(`/${unitLabel}`, 444, cursor - 25, 7.2);
+    const wholeLineQuote = line.line_total_paise !== null && line.line_total_paise !== undefined;
+    rightText(wholeLineQuote ? 'Line total' : rupees(line.rate_paise), 444, cursor - 13, 7.2);
+    if (wholeLineQuote) rightText(rupees(line.gross_paise), 444, cursor - 25, 7.2);
+    else if (['kg', 'g', 'L', 'ml'].includes(unitLabel)) rightText(`/${unitLabel}`, 444, cursor - 25, 7.2);
     rightText(percent(line.discount_bps), 494, cursor - 17, 7.6);
     rightText(rupees(line.taxable_paise), 553, cursor - 17, 7.4, bold);
     cursor = bottom;

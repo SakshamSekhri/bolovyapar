@@ -77,7 +77,9 @@ function lineEstimate(line: Line) {
     const rate = parseDecimal(line.rate, 2, 'rate');
     const discountBps = parseDecimal(line.discount, 2, 'discount');
     if (quantity <= 0 || discountBps > 10000) return null;
-    const gross = (BigInt(quantity) * BigInt(rate) + 500n) / 1000n;
+    const gross = line.spokenTotal !== null && line.rateSource === 'spoken'
+      ? BigInt(parseDecimal(String(line.spokenTotal), 2, 'line total'))
+      : (BigInt(quantity) * BigInt(rate) + 500n) / 1000n;
     const discount = (gross * BigInt(discountBps) + 5000n) / 10000n;
     if (gross > BigInt(Number.MAX_SAFE_INTEGER)) return null;
     return { gross_paise: Number(gross), discount_paise: Number(discount), taxable_paise: Number(gross - discount) };
@@ -462,9 +464,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       ? Number(line.rate) * rateRatio : Number.NaN;
     const totalPaise = line.spokenTotal === null ? null : Math.round(line.spokenTotal * 100);
     const convertedQuantityMilli = Math.round(quantity * 1000);
-    const impliedRatePaise = totalPaise !== null && convertedQuantityMilli > 0 &&
-      totalPaise * 1000 % convertedQuantityMilli === 0
-      ? totalPaise * 1000 / convertedQuantityMilli : null;
+    const impliedRatePaise = totalPaise !== null && convertedQuantityMilli > 0
+      ? Math.round(totalPaise * 1000 / convertedQuantityMilli) : null;
     const totalRate = impliedRatePaise === null ? Number.NaN : impliedRatePaise / 100;
     const unresolvedBottleCount = bottleUnit(line.unitName) && metricUnit(unit.unit_name) === 'l' &&
       line.spokenRate !== null;
@@ -717,6 +718,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         const discount_bps = parseDecimal(line.discount, 2, `item ${index + 1} discount`);
         if (discount_bps > 10000) throw new Error(`Item ${index + 1}: discount must be 0–100%`);
         const lineInstructions = line.instructions.trim() || null;
+        const lineTotal = line.spokenTotal !== null && line.rateSource === 'spoken'
+          ? { line_total_paise: parseDecimal(String(line.spokenTotal), 2, `item ${index + 1} total`) } : {};
         if (line.oneOffApproved) {
           if (!line.search.trim()) throw new Error(`Item ${index + 1}: enter the one-off product name`);
           if (!line.unitName.trim()) throw new Error(`Item ${index + 1}: enter a selling unit for the one-off product`);
@@ -725,11 +728,13 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           const hsn_code = line.hsnCode.trim() || null;
           if (hsn_code && !/^[0-9]{4,8}$/.test(hsn_code)) throw new Error(`Item ${index + 1}: HSN must be 4–8 digits`);
           return { source: 'one_off' as const, product_name: line.search.trim(), unit_name: line.unitName.trim(),
-            hsn_code, gst_rate_bps, quantity_milli, rate_paise, discount_bps, instructions: lineInstructions };
+            hsn_code, gst_rate_bps, quantity_milli, rate_paise, discount_bps,
+            ...lineTotal,instructions: lineInstructions };
         }
         if (!line.productId) throw new Error(`Item ${index + 1}: select a product from the catalog choices. If it is missing, add it in Products.`);
         if (!line.unitId) throw new Error(`Item ${index + 1}: select a selling unit for the chosen product.`);
-        return { product_unit_id: line.unitId, quantity_milli, rate_paise, discount_bps, instructions: lineInstructions };
+        return { product_unit_id: line.unitId, quantity_milli, rate_paise, discount_bps,
+          ...lineTotal,instructions: lineInstructions };
       }) };
   }, [contactId, place, instructions, lines]);
   const inputKey = useMemo(() => { try { return JSON.stringify(orderInput()); } catch { return ''; } }, [orderInput]);
@@ -960,7 +965,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
             <Row><Text style={styles.warning}>Other transcription heard {otherHearing.quantity} {otherHearing.unit_name}.
               Replay the audio before choosing.</Text>
               <AppButton title={`Use ${otherHearing.quantity}`} variant="secondary" onPress={()=>updateLine(line.key,{
-                quantity:String(otherHearing.quantity),spokenQuantity:otherHearing.quantity,
+                quantity:String(otherHearing.quantity),spokenQuantity:otherHearing.quantity,spokenTotal:null,
                 reviewed:false})} /></Row>:null}
           {line.issues.filter((issue) => !((line.productId || line.oneOffApproved) && issue.startsWith('Choose a catalog product')) &&
             !((line.unitId || line.oneOffApproved) && issue.startsWith('Choose the catalog unit'))).map((issue) =>
@@ -1028,7 +1033,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
             <Row>{product.units.filter((unit) => unit.active).map((unit) =>
             <Choice key={unit.id} title={unit.unit_name} subtitle={`1 ${unit.unit_name} = ${decimal(unit.stock_factor_milli, 3)} stock units`}
               selected={line.unitId === unit.id} onPress={() => selectUnit(line, product, unit.id)} />)}</Row></> : null}
-          <Row><View style={styles.field}><AppField label="Quantity" value={line.quantity} keyboardType="decimal-pad" onChangeText={(value) => updateLine(line.key, { quantity: value })} /></View>
+          <Row><View style={styles.field}><AppField label="Quantity" value={line.quantity} keyboardType="decimal-pad" onChangeText={(value) => updateLine(line.key, { quantity: value, spokenTotal: null })} /></View>
             <View style={styles.field}><AppField label="Rate (₹ per selected unit)" value={line.rate} keyboardType="decimal-pad" onChangeText={(value) => updateLine(line.key, { rate: value, rateSource: 'edited' })} /></View>
             <View style={styles.field}><AppField label="Discount %" value={line.discount} keyboardType="decimal-pad" onChangeText={(value) => updateLine(line.key, { discount: value })} /></View></Row>
           {line.spokenRate !== null ? <Text style={styles.hint}>Heard price: {rupees(Math.round(line.spokenRate * 100))} per {displayUnit(line.spokenRateUnit || 'unit')}</Text> : null}
@@ -1059,7 +1064,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
               <Text style={styles.warning}>Choose a litre selling unit to apply this bottle size.</Text> : null}
           </View> : null}
           {estimate ? <View style={styles.calculation}>
-            <Text style={styles.body}>{displayQuantity(parseDecimal(line.quantity, 3, 'quantity'), selectedUnit?.unit_name ?? line.unitName)} × {rupees(parseDecimal(line.rate, 2, 'rate'))}/{displayUnit(selectedUnit?.unit_name ?? line.unitName)} = {rupees(estimate.gross_paise)}</Text>
+            <Text style={styles.body}>{line.spokenTotal !== null && line.rateSource === 'spoken'
+              ? `${displayQuantity(parseDecimal(line.quantity, 3, 'quantity'), selectedUnit?.unit_name ?? line.unitName)} · Whole-line price ${rupees(estimate.gross_paise)}`
+              : `${displayQuantity(parseDecimal(line.quantity, 3, 'quantity'), selectedUnit?.unit_name ?? line.unitName)} × ${rupees(parseDecimal(line.rate, 2, 'rate'))}/${displayUnit(selectedUnit?.unit_name ?? line.unitName)} = ${rupees(estimate.gross_paise)}`}</Text>
             <Text style={styles.body}>Discount {line.discount}%: −{rupees(estimate.discount_paise)}</Text>
             <Text style={styles.name}>Item total before tax: {rupees(estimate.taxable_paise)}</Text>
             {billedLine ? <>

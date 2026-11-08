@@ -24,9 +24,10 @@ import { colors, spacing, type } from '../theme/tokens';
 import { Choice, Notice, Row, SectionTitle, decimal, displayQuantity, displayUnit, parseDecimal, rupees } from './CommerceCommon';
 
 type LineForm = { source: 'catalog' | 'one_off'; product_unit_id: string; product_name: string; unit_name: string;
-  gst_rate: string; hsn_code: string; quantity: string; rate: string; discount: string; instructions: string };
+  gst_rate: string; hsn_code: string; quantity: string; rate: string; lineTotal: string;
+  discount: string; instructions: string };
 const newLine = (): LineForm => ({ source: 'catalog', product_unit_id: '', product_name: '', unit_name: '',
-  gst_rate: '', hsn_code: '', quantity: '1', rate: '', discount: '0', instructions: '' });
+  gst_rate: '', hsn_code: '', quantity: '1', rate: '', lineTotal: '', discount: '0', instructions: '' });
 type Props = NativeStackScreenProps<RootStackParams, 'Orders'>;
 
 export function OrdersScreen({ navigation, route }: Props) {
@@ -189,7 +190,9 @@ export function OrdersScreen({ navigation, route }: Props) {
     setInstructions(detail.order.instructions ?? ''); setLines(detail.lines.map((line) => ({
       source: line.source, product_unit_id: line.product_unit_id ?? '', product_name: line.product_name,
       unit_name: line.unit_name, gst_rate: decimal(line.gst_rate_bps, 2), hsn_code: line.hsn_code ?? '',
-      quantity: decimal(line.quantity_milli, 3), rate: decimal(line.rate_paise, 2), discount: decimal(line.discount_bps, 2),
+      quantity: decimal(line.quantity_milli, 3), rate: decimal(line.rate_paise, 2),
+      lineTotal: line.line_total_paise === null ? '' : decimal(line.line_total_paise, 2),
+      discount: decimal(line.discount_bps, 2),
       instructions: line.instructions ?? '' })));
     setFormOpen(true); setDetail(null); setError(null);
   }
@@ -203,6 +206,10 @@ export function OrdersScreen({ navigation, route }: Props) {
         ...(editingId && editingVersion?{expected_updated_at:editingVersion}:{}),
         lines: lines.map((line, index) => {
           const quantity_milli = parseDecimal(line.quantity, 3, `item ${index + 1} quantity`);
+          if (quantity_milli <= 0) throw new Error(`Item ${index + 1}: quantity must be greater than zero`);
+          const line_total_paise = line.lineTotal.trim() ? parseDecimal(line.lineTotal, 2, `item ${index + 1} whole-line price`) : null;
+          const wholeLine = line_total_paise === null ? {} : { line_total_paise };
+          const impliedRate = line_total_paise === null ? null : Math.round(line_total_paise * 1000 / quantity_milli);
           const discount_bps = parseDecimal(line.discount, 2, `item ${index + 1} discount`);
           const lineInstructions = line.instructions.trim() || null;
           if (line.source === 'one_off') {
@@ -210,10 +217,12 @@ export function OrdersScreen({ navigation, route }: Props) {
             if (hsn_code && !/^[0-9]{4,8}$/.test(hsn_code)) throw new Error(`Item ${index + 1}: HSN must be 4–8 digits`);
             return { source: 'one_off' as const, product_name: line.product_name.trim(), unit_name: line.unit_name.trim(),
               gst_rate_bps: parseDecimal(line.gst_rate, 2, 'GST rate'), hsn_code, quantity_milli,
-              rate_paise: parseDecimal(line.rate, 2, 'rate'), discount_bps, instructions: lineInstructions };
+              rate_paise: impliedRate ?? parseDecimal(line.rate, 2, 'rate'),
+              ...wholeLine,discount_bps, instructions: lineInstructions };
           }
           return { product_unit_id: line.product_unit_id, quantity_milli,
-            ...(line.rate.trim() ? { rate_paise: parseDecimal(line.rate, 2, 'rate') } : {}),
+            ...(impliedRate !== null ? { rate_paise: impliedRate } : line.rate.trim()
+              ? { rate_paise: parseDecimal(line.rate, 2, 'rate') } : {}),...wholeLine,
             discount_bps, instructions: lineInstructions };
         }) };
       await commerceApi.saveOrder(session.access_token, data, editingId ?? undefined);
@@ -424,10 +433,13 @@ export function OrdersScreen({ navigation, route }: Props) {
               <View style={styles.field}><AppField label="GST rate %" value={line.gst_rate} keyboardType="decimal-pad" onChangeText={(value) => updateLine(index, { gst_rate: value })} /></View>
               <View style={styles.field}><AppField label="HSN code for tax invoice" value={line.hsn_code} keyboardType="number-pad" onChangeText={(value) => updateLine(index, { hsn_code: value })} /></View></Row>
           </>}
-          <Row><View style={styles.field}><AppField label="Quantity" value={line.quantity} onChangeText={(value) => updateLine(index, { quantity: value })} keyboardType="decimal-pad" /></View>
-            <View style={styles.field}><AppField label={line.source === 'one_off' ? 'Rate (₹)' : 'Rate (₹, optional override)'} value={line.rate} onChangeText={(value) => updateLine(index, { rate: value })}
+          <Row><View style={styles.field}><AppField label="Quantity" value={line.quantity} onChangeText={(value) => updateLine(index, { quantity: value, lineTotal: '' })} keyboardType="decimal-pad" /></View>
+            <View style={styles.field}><AppField label={line.source === 'one_off' ? 'Rate (₹)' : 'Rate (₹, optional override)'} value={line.rate} onChangeText={(value) => updateLine(index, { rate: value, lineTotal: '' })}
               keyboardType="decimal-pad" hint={selected ? `Default ${rupees(special?.price_paise ?? selected.standard_price_paise)}` : undefined} /></View>
             <View style={styles.field}><AppField label="Discount %" value={line.discount} onChangeText={(value) => updateLine(index, { discount: value })} keyboardType="decimal-pad" /></View></Row>
+          <AppField label="Whole-line price (₹, optional)" value={line.lineTotal}
+            onChangeText={(value) => updateLine(index, { lineTotal: value })} keyboardType="decimal-pad"
+            hint="Use when the spoken amount pays for the full quantity, even if it cannot be divided evenly per unit." />
           <AppField label="Item instructions" value={line.instructions} onChangeText={(value) => updateLine(index, { instructions: value })} />
           {lines.length > 1 ? <AppButton title="Remove item" variant="secondary" onPress={() => setLines((current) => current.filter((_, i) => i !== index))} /> : null}
         </View>;
@@ -468,7 +480,9 @@ export function OrdersScreen({ navigation, route }: Props) {
       <Text style={styles.muted}>Place of supply: {detail.order.place_of_supply_state} · Tax: {detail.order.tax_mode}</Text>
       {detail.lines.map((line) => <View key={line.id} style={styles.detailLine}>
         <Text style={styles.name}>{line.product_name}{line.source === 'one_off' ? ' · one-off' : ''}</Text>
-        <Text style={styles.muted}>{displayQuantity(line.quantity_milli, line.unit_name)} × {rupees(line.rate_paise)}/{displayUnit(line.unit_name)} · Discount {decimal(line.discount_bps, 2)}% · GST {decimal(line.gst_rate_bps, 2)}%</Text>
+        <Text style={styles.muted}>{line.line_total_paise === null
+          ? `${displayQuantity(line.quantity_milli, line.unit_name)} × ${rupees(line.rate_paise)}/${displayUnit(line.unit_name)}`
+          : `${displayQuantity(line.quantity_milli, line.unit_name)} · Whole-line price ${rupees(line.line_total_paise)}`} · Discount {decimal(line.discount_bps, 2)}% · GST {decimal(line.gst_rate_bps, 2)}%</Text>
         <Text style={styles.muted}>Taxable {rupees(line.taxable_paise)} · CGST {rupees(line.cgst_paise)} · SGST {rupees(line.sgst_paise)} · IGST {rupees(line.igst_paise)}</Text>
         <Text style={styles.name}>Line total {rupees(line.total_paise)}</Text>
       </View>)}

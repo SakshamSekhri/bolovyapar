@@ -13,7 +13,8 @@ export type Contact = { id: string; name: string; retailer_business_id: string |
   gstin: string | null; notes: string | null; archived_at: string | null; prices: { product_unit_id: string; price_paise: number }[] };
 export type OrderLine = { id: string; source: 'catalog' | 'one_off'; product_unit_id: string | null; product_name: string;
   hsn_code: string | null; unit_name: string; quantity_milli: number;
-  rate_paise: number; discount_bps: number; gst_rate_bps: number; gross_paise: number; discount_paise: number;
+  rate_paise: number; line_total_paise: number | null; discount_bps: number; gst_rate_bps: number;
+  gross_paise: number; discount_paise: number;
   taxable_paise: number; cgst_paise: number; sgst_paise: number; igst_paise: number; total_paise: number; instructions: string | null };
 export type Order = { id: string; status: 'draft' | 'confirmed' | 'invoiced'; payment_status: 'unpaid' | 'partial' | 'paid';
   supplier_name?: string; retailer_name?: string; retailer_contact_id: string; retailer_business_id: string | null;
@@ -37,8 +38,10 @@ export type OrderInput = { retailer_contact_id: string; place_of_supply_state: s
   client_order_id?: string;
   expected_total_paise?: number; expected_updated_at?: string;
   lines: ({ source?: 'catalog'; product_unit_id: string; quantity_milli: number; rate_paise?: number;
+    line_total_paise?: number;
     discount_bps: number; instructions: string | null } | { source: 'one_off'; product_name: string; unit_name: string;
       hsn_code: string | null; gst_rate_bps: number; quantity_milli: number; rate_paise: number;
+      line_total_paise?: number;
       discount_bps: number; instructions: string | null })[] };
 export type QuoteLine = { position: number; gst_rate_bps: number; gross_paise: number; discount_paise: number;
   taxable_paise: number; cgst_paise: number; sgst_paise: number; igst_paise: number; total_paise: number };

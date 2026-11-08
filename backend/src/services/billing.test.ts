@@ -12,6 +12,14 @@ test('bill quantities use compact metric units without changing the per-unit rat
   assert.equal(displayUnit('लीटर'), 'L');
 });
 
+test('a whole-line quote remains exact when a per-unit paise rate cannot represent it', () => {
+  const line = calculateLine({ quantity_milli: 3000, rate_paise: 3333,
+    line_total_paise: 10000, discount_bps: 500, gst_rate_bps: 0 }, 'none');
+  assert.equal(line.gross_paise, 10000);
+  assert.equal(line.discount_paise, 500);
+  assert.equal(line.total_paise, 9500);
+});
+
 test('discount, quantity and intrastate GST use deterministic paise rounding', () => {
   const line = calculateLine({ quantity_milli: 1250, rate_paise: 1999, discount_bps: 1000, gst_rate_bps: 1800 }, 'intra');
   assert.deepEqual({ gross: line.gross_paise, discount: line.discount_paise, taxable: line.taxable_paise,

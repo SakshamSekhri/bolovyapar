@@ -3,6 +3,7 @@ import test from 'node:test';
 import { matchExtraction, normalizeMarketExtraction, recoverVoiceFieldsWithBackup, suspectWhisperResult, transcribeWithFallback, whisperPrompt, type AudioSample, type Extraction, type SpeechProvider } from './voice.js';
 import { evidenceClip, itemPlaybackClips, selectSpeechRanges, speechPlaybackRanges } from './processVoiceOrder.js';
 import { activeAudioRanges, detectAudioPlaybackRanges } from './audioPlaybackRanges.js';
+import { calculateLine } from './billing.js';
 
 test('review clip follows exact spoken item evidence and avoids a different item', () => {
   const words = [
@@ -97,8 +98,17 @@ test('price-first spoken amount stays a line total for different products and un
     assert.equal(normalized.items[0]?.spoken_total, total, text);
     const matched = matchExtraction(normalized, text, [], []).lines[0]!;
     assert.equal(matched.rate_paise, rate, text);
-    assert.match(matched.issues.join(' '), /implied unit rate needs review/, text);
+    assert.match(matched.issues.join(' '), /check the whole-line price/, text);
   }
+  const thirds = '100 रुपये के 3 पैकेट बिस्कुट';
+  const item = { ...sample.items[0]!, product_name: 'बिस्कुट', quantity: 3,
+    unit_name: 'पैकेट', rate: null, rate_unit: null, price_basis: 'line_total' as const,
+    spoken_total: 100, evidence: thirds };
+  const matched = matchExtraction(normalizeMarketExtraction({ ...sample, items: [item] }, thirds),
+    thirds, [], []).lines[0]!;
+  assert.equal(matched.rate_paise, 3333);
+  assert.equal(calculateLine({ quantity_milli: matched.quantity_milli!, rate_paise: matched.rate_paise!,
+    line_total_paise: 10000, discount_bps: 0, gst_rate_bps: 0 }, 'none').gross_paise, 10000);
 });
 
 test('review splits a pause even when steady background noise keeps the microphone level up', () => {

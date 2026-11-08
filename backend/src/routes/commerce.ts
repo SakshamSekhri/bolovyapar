@@ -27,9 +27,11 @@ const contactSchema = z.object({ name: z.string().trim().min(1).max(160), retail
 const orderLineBase = { quantity_milli: z.number().int().min(1).max(1000000000),
   discount_bps: z.number().int().min(0).max(10000).default(0), instructions: text(500) };
 const orderLineSchema = z.union([
-  z.object({ ...orderLineBase, source: z.literal('catalog').optional(), product_unit_id: id, rate_paise: money.optional() }).strict(),
+  z.object({ ...orderLineBase, source: z.literal('catalog').optional(), product_unit_id: id,
+    rate_paise: money.optional(), line_total_paise: money.optional() }).strict(),
   z.object({ ...orderLineBase, source: z.literal('one_off'), product_name: z.string().trim().min(1).max(160),
     unit_name: z.string().trim().min(1).max(40), rate_paise: money,
+    line_total_paise: money.optional(),
     gst_rate_bps: z.number().int().min(0).max(10000), hsn_code: z.string().regex(/^[0-9]{4,8}$/).nullable().optional() }).strict()
 ]);
 const orderSchema = z.object({ retailer_contact_id: id, place_of_supply_state: z.string().trim().min(1).max(80),
@@ -301,6 +303,7 @@ async function saveOrder(client: PoolClient, userId: string, data: OrderInput, o
       let bill: ReturnType<typeof calculateLine>;
       try {
         bill = calculateLine({ quantity_milli: entry.quantity_milli, rate_paise: entry.rate_paise,
+          line_total_paise: entry.line_total_paise,
           discount_bps: entry.discount_bps, gst_rate_bps: mode === 'none' ? 0 : entry.gst_rate_bps }, mode);
       } catch (error) { throw new CommerceError(400, error instanceof Error ? error.message : 'Invalid bill amount'); }
       calculated.push({ ...bill, position, source: 'one_off', product_id: null, product_unit_id: null,
@@ -318,6 +321,7 @@ async function saveOrder(client: PoolClient, userId: string, data: OrderInput, o
     let bill: ReturnType<typeof calculateLine>;
     try {
       bill = calculateLine({ quantity_milli: entry.quantity_milli, rate_paise: rate,
+        line_total_paise: entry.line_total_paise,
         discount_bps: entry.discount_bps, gst_rate_bps: mode === 'none' ? 0 : unit.gst_rate_bps }, mode);
     } catch (error) {
       throw new CommerceError(400, error instanceof Error ? error.message : 'Invalid bill amount');
@@ -359,10 +363,11 @@ async function saveOrder(client: PoolClient, userId: string, data: OrderInput, o
   }
   for (const line of calculated) {
     await client.query(`insert into public.order_lines(order_id,product_id,product_unit_id,product_name,sku,hsn_code,unit_name,quantity_milli,
-      stock_factor_milli,rate_paise,discount_bps,gst_rate_bps,gross_paise,discount_paise,taxable_paise,cgst_paise,sgst_paise,igst_paise,
-      total_paise,instructions,position,source) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+      stock_factor_milli,rate_paise,line_total_paise,discount_bps,gst_rate_bps,gross_paise,discount_paise,taxable_paise,cgst_paise,sgst_paise,igst_paise,
+      total_paise,instructions,position,source) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
       [idValue, line.product_id, line.product_unit_id, line.product_name, line.sku, line.hsn_code, line.unit_name, line.quantity_milli,
-        line.stock_factor_milli, line.rate_paise, line.discount_bps, line.gst_rate_bps, line.gross_paise, line.discount_paise,
+        line.stock_factor_milli, line.rate_paise, line.line_total_paise ?? null, line.discount_bps, line.gst_rate_bps,
+        line.gross_paise, line.discount_paise,
         line.taxable_paise, line.cgst_paise, line.sgst_paise, line.igst_paise, line.total_paise, line.instructions, line.position, line.source]);
   }
   await client.query(`insert into public.business_audit_log(supplier_business_id,actor_id,entity_type,entity_id,action,details)

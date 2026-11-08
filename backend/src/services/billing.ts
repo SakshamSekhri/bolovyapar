@@ -3,6 +3,7 @@ export type TaxMode = 'none' | 'intra' | 'inter';
 export type BillLineInput = {
   quantity_milli: number;
   rate_paise: number;
+  line_total_paise?: number;
   discount_bps: number;
   gst_rate_bps: number;
 };
@@ -27,7 +28,11 @@ function safeAmount(value: bigint): number {
 }
 
 export function calculateLine(input: BillLineInput, mode: TaxMode): BillLine {
-  const gross = rounded(BigInt(input.quantity_milli) * BigInt(input.rate_paise), 1000n);
+  if (input.line_total_paise !== undefined && (!Number.isSafeInteger(input.line_total_paise) ||
+    input.line_total_paise < 0)) throw new Error('Invalid whole-line price');
+  const gross = input.line_total_paise === undefined
+    ? rounded(BigInt(input.quantity_milli) * BigInt(input.rate_paise), 1000n)
+    : BigInt(input.line_total_paise);
   const discount = rounded(gross * BigInt(input.discount_bps), 10000n);
   const taxable = gross - discount;
   const rate = BigInt(input.gst_rate_bps);
