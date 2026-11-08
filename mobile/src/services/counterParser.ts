@@ -51,12 +51,15 @@ const hindiDigits: Record<string,string> = { '०':'0','१':'1','२':'2','३'
 const normalizeDigits = (value: string) => value.replace(/[०-९]/gu,(digit) => hindiDigits[digit] ?? digit);
 const key = (value: string) => value.normalize('NFKC').toLocaleLowerCase('en-IN')
   .replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ');
-const catalogKey=(value:string)=>key(value.replace(/चाय\s*पत्ती|चायपत्ती|चाय/gu,'tea'));
+const catalogKey=(value:string)=>key(value.replace(/चाय\s*पत्ती|चायपत्ती|चाय/gu,'tea')
+  .replace(/\bchai\b/giu,'tea'));
 function correctKnownTeaBrand(name:string) {
   // The shopkeeper confirmed this recurrent Android mishearing. Only correct it
   // in a tea phrase; an unrelated product called "gudri" stays untouched.
   if (!/(?:\b(?:tea|chai)\b|चाय|टी)/iu.test(name)) return name;
-  return name.replace(/\b(?:gidik|gudri|gudrik)\b|(?:गिडिक|गुडरी|गुड्री|गुडरिक)/giu,'Goodrick');
+  const corrected=name.replace(/\b(?:gidik|godik|goodik|gudri|gudrik)\b|(?:गिडिक|गोडिक|गोडीक|गोदिक|गुडिक|गुडरी|गुड्री|गुडरिक)/giu,'Goodrick');
+  return /^(?:Goodrick\s+(?:tea|chai|चाय(?:\s*पत्ती)?)|(?:tea|chai|चाय(?:\s*पत्ती)?)\s+Goodrick)$/iu
+    .test(corrected)?'Goodrick tea':corrected;
 }
 const decimalMilli = (value: number) => Math.round(value*1000);
 

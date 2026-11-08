@@ -23,10 +23,14 @@ test('an alternative with all missing rates recovered can be offered for review'
 
 test('confirmed Goodrick tea mishearing is corrected only in tea context',()=>{
   const tea=parseCounterTranscript('दो पैकेट गुडरी चाय 80 रुपये पैकेट',[]).lines[0];
-  assert.equal(tea.product_name,'Goodrick चाय');
+  assert.equal(tea.product_name,'Goodrick tea');
   assert.equal(tea.amount_paise,8000);
   assert.equal(parseCounterTranscript('दो पीस गुडरी 80 रुपये पीस',[]).lines[0].product_name,'गुडरी');
   assert.equal(parseCounterTranscript('2 packet gidik tea 80 rupees packet',[]).lines[0].product_name,'Goodrick tea');
+  const live=parseCounterTranscript('teen packet godik chai pachas rupay per packet',[]).lines[0];
+  assert.equal(live.product_name,'Goodrick tea');
+  assert.equal(live.amount_paise,5000);
+  assert.equal(parseCounterTranscript('तीन पैकेट गोडिक चाय 50 रुपये पैकेट',[]).lines[0].product_name,'Goodrick tea');
   const catalog=[{id:'tea',name:'Goodrick tea',aliases:[],unit_name:'packet',price_paise:8000}];
   assert.equal(parseCounterTranscript('दो पैकेट गुडरी चाय 80 रुपये पैकेट',catalog).lines[0].product_id,'tea');
 });
