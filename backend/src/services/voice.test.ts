@@ -152,6 +152,24 @@ test('a complete Whisper order with an empty catalog does not pay for a second t
   assert.equal(result.extraction.items[0]?.rate, 100);
 });
 
+test('a clear one-off item does not wait for backup just because another catalog exists', async () => {
+  const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav', filename: 'sample.wav' };
+  const transcript = 'दो किलो आम 80 रुपये किलो';
+  const first: Extraction = { ...sample, retailer_name: null, retailer_evidence: null, items: [{
+    ...sample.items[0]!, product_name: 'आम', quantity: 2, unit_name: 'किलो', rate: 80,
+    rate_unit: 'किलो', evidence: transcript, ambiguous: false, confidence: 0.98
+  }] };
+  const catalog = [{ id: 'rice', name: 'Rice', aliases: [], units: [{ id: 'kg', unit_name: 'kg',
+    standard_price_paise: 8000, stock_factor_milli: 1000, active: true }] }];
+  let checked = false;
+  const backup: SpeechProvider = { async transcribe() { checked = true; throw new Error('Unexpected backup'); } };
+  const result = await recoverVoiceFieldsWithBackup(audio, [],
+    { transcript, language_code: 'hi', provider: 'groq:whisper-large-v3-turbo' },
+    first, catalog, [], backup);
+  assert.equal(checked, false);
+  assert.equal(result.speech.provider, 'groq:whisper-large-v3-turbo');
+});
+
 test('a complete 1.5 quantity gets a backup check without silently becoming 2.5', async () => {
   const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav', filename: 'fraction.wav' };
   const firstText='डेढ़ किलो चीनी सौ रुपये किलो';

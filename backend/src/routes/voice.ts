@@ -1,10 +1,11 @@
 import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
+import { z } from 'zod';
 import { pool } from '../database/pool.js';
 import { processVoiceOrder } from '../services/processVoiceOrder.js';
 
 export const voiceRouter = Router();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 3 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4 } });
 const allowed = new Set(['audio/wav', 'audio/x-wav', 'audio/wave', 'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/m4a',
   'audio/x-m4a', 'audio/aac', 'audio/webm', 'audio/ogg', 'application/ogg']);
 
@@ -35,9 +36,13 @@ voiceRouter.post('/process', (request, response, next) => upload.single('audio')
       [response.locals.account.user.id, 'supplier'])).rows[0];
     if (!seller) { response.status(403).json({ error: { code: 'SUPPLIER_REQUIRED', message: 'Supplier account required' } }); return; }
     const comparison = request.body.comparison === 'full';
+    const playbackRanges = request.body.playback_ranges ? z.array(z.object({
+      start_sec: z.number().finite().min(0).max(120), end_sec: z.number().finite().min(0).max(120)
+    }).refine((range) => range.end_sec > range.start_sec)).max(100)
+      .parse(JSON.parse(request.body.playback_ranges)) : undefined;
     const result = await processVoiceOrder(seller.id, { buffer: request.file.buffer,
       mimeType: request.file.mimetype, filename: request.file.originalname.slice(0, 100) || 'sample.m4a',
-      source: 'memo', forceComparison: comparison });
+      source: 'memo', forceComparison: comparison, playbackRanges });
     response.json(result);
   } catch (error) { failure(response, error); }
 });

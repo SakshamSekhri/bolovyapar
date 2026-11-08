@@ -42,6 +42,14 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
 
   private fun manager() = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
+  @Suppress("DEPRECATION")
+  private fun restoreMediaRoute(forceSpeaker: Boolean = false) {
+    val audio = manager()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audio.clearCommunicationDevice()
+    audio.mode = AudioManager.MODE_NORMAL
+    if (forceSpeaker) audio.isSpeakerphoneOn = true
+  }
+
   private fun route(device: AudioDeviceInfo?): String = when (device?.type) {
     AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
     AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
@@ -88,12 +96,19 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
   fun stop(promise: Promise) {
     try {
       context.stopService(Intent(context, OngoingCallService::class.java))
+      restoreMediaRoute()
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1)
         context.currentActivity?.runOnUiThread { context.currentActivity?.setShowWhenLocked(false) }
       promise.resolve(null)
     } catch (error: Exception) {
       promise.reject("CALL_SERVICE_STOP_FAILED", error)
     }
+  }
+
+  @ReactMethod
+  fun prepareMediaPlayback(promise: Promise) {
+    try { restoreMediaRoute(forceSpeaker = true); promise.resolve(null) }
+    catch (error: Exception) { promise.reject("MEDIA_ROUTE_FAILED", error) }
   }
 
   @ReactMethod

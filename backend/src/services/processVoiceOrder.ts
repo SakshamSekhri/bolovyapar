@@ -70,7 +70,8 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   const startedAt = Date.now();
   if (!env.GROQ_API_KEY) throw new Error('Groq API key is not configured');
   if (!pool) throw new Error('Database is not configured');
-  const playbackRangesPromise = detectAudioPlaybackRanges(sample).catch(() => [] as PlaybackRange[]);
+  const playbackRangesPromise = sample.playbackRanges?.length ? Promise.resolve(sample.playbackRanges)
+    : detectAudioPlaybackRanges(sample).catch(() => [] as PlaybackRange[]);
   const client = await pool.connect();
   let products: CatalogProduct[]; let contacts: CatalogContact[]; let linkedContactId: string | null = null;
   try {
@@ -108,7 +109,8 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
       backupWarning: sample.source === 'call' ? 'Second transcription is not configured. Verify every price against the call audio.' : null };
   const matched = matchExtraction(extraction, speech.transcript, products, contacts);
   logger.info({ provider: speech.provider, elapsedMs: Date.now() - startedAt,
-    itemCount: extraction.items.length, backupUsed: speech.provider !== firstSpeech.provider },
+    itemCount: extraction.items.length, backupChecked: Boolean(alternativeSpeech),
+    backupUsed: speech.provider !== firstSpeech.provider },
   'Voice order ready for review');
   if (linkedContactId) { matched.retailer_contact_id = linkedContactId; matched.retailer_issues = []; }
   for (const index of recoveredRateIndices) matched.lines[index]?.issues.push('Price recovered from backup transcription; verify it against the audio');
@@ -128,7 +130,11 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
     ? matchExtraction(alternativeExtraction, alternativeSpeech.transcript, products, contacts) : null;
   const detectedRanges = await playbackRangesPromise;
   const timedWords = speech.words ?? firstSpeech.words;
-  const speechRanges = detectedRanges.length ? detectedRanges : speechPlaybackRanges(timedWords);
+  const wordRanges = speechPlaybackRanges(timedWords);
+  const speechRanges = wordRanges.length > detectedRanges.length ? wordRanges
+    : detectedRanges.length ? detectedRanges : wordRanges;
+  logger.info({ wordCount: timedWords?.length ?? 0, detectedRangeCount: detectedRanges.length,
+    playbackRangeCount: speechRanges.length, elapsedMs: Date.now() - startedAt }, 'Voice playback ranges ready');
   const clips = itemPlaybackClips(extraction.items, timedWords, detectedRanges);
   const alternativeClips = alternativeExtraction ? itemPlaybackClips(alternativeExtraction.items, timedWords, detectedRanges) : null;
   const publicSpeech = { ...speech };

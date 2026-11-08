@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RecordingPresets, createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
+import { prepareMediaPlayback } from '../services/mediaPlayback';
+import { meterSpeechRanges, type MeterSample, type SpeechRange } from '../services/meterSpeechRanges';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { randomUUID } from 'expo-crypto';
@@ -20,7 +22,8 @@ import { colors, radius, spacing, type } from '../theme/tokens';
 import { Choice, Notice, Row, SectionTitle, decimal, displayQuantity, displayUnit, parseDecimal, rupees } from './CommerceCommon';
 
 type Props = NativeStackScreenProps<RootStackParams, 'VoiceOrder'>;
-type Sample = { uri: string; name: string; mimeType: string; file?: globalThis.File; durationSeconds?: number };
+type Sample = { uri: string; name: string; mimeType: string; file?: globalThis.File; durationSeconds?: number;
+  playbackRanges?: SpeechRange[] };
 type Line = { key: number; search: string; productId: string; unitId: string; quantity: string; rate: string; discount: string;
   rateSource: 'spoken' | 'retailer' | 'catalog' | 'edited' | null;
   instructions: string; evidence: string; confidence: number | null; issues: string[]; reviewed: boolean; showAllProducts: boolean;
@@ -149,6 +152,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const nativeRecorderState = useAudioRecorderState(recorder, 120);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const recordedMs = useRef(0);
+  const meterSamples = useRef<MeterSample[]>([]);
+  const latestMeterDb = useRef<number | undefined>(undefined);
   const segmentStartedAt = useRef(0);
   const recordingRef = useRef(false);
   const pausedRef = useRef(false);
@@ -168,6 +173,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const [playingAudio, setPlayingAudio] = useState<string | null>(null);
   const [callAudioUntil, setCallAudioUntil] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
+  const [finishingRecording, setFinishingRecording] = useState(false);
   const [paused, setPaused] = useState(false);
   const [recordedSeconds, setRecordedSeconds] = useState(0);
   const [meterHistory, setMeterHistory] = useState<number[]>(Array(18).fill(0));
@@ -194,12 +200,18 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const [savedOrderId, setSavedOrderId] = useState<string | null>(null);
   const [aliasSavingKey, setAliasSavingKey] = useState<number | null>(null);
 
+  useEffect(() => { latestMeterDb.current = nativeRecorderState.metering; }, [nativeRecorderState.metering]);
   useEffect(() => {
-    if (Platform.OS !== 'web' && recording && !paused && nativeRecorderState.metering !== undefined) {
-      const level = meterLevel(nativeRecorderState.metering);
-      setMeterHistory((current) => [...current.slice(1), level]);
-    }
-  }, [nativeRecorderState.metering, recording, paused]);
+    if (Platform.OS === 'web' || !recording || paused) return;
+    const interval = setInterval(() => {
+      const db = latestMeterDb.current;
+      if (db === undefined) return;
+      const at = (recordedMs.current + Date.now() - segmentStartedAt.current) / 1000;
+      if (meterSamples.current.length < 1200) meterSamples.current.push({ at, db });
+      setMeterHistory((current) => [...current.slice(1), meterLevel(db)]);
+    }, 120);
+    return () => clearInterval(interval);
+  }, [recording, paused]);
 
   useEffect(() => {
     if (!recording || paused) return;
@@ -279,6 +291,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         await player.play();
       } else {
         await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false, shouldRouteThroughEarpiece: false });
+        await prepareMediaPlayback();
         const player = createAudioPlayer({ uri: url }, { updateInterval: 150 });
         audioPlayer.current = player;
         let started = false;
@@ -287,7 +300,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           if (status.error) { setError(status.error); stopCallPlayback(); return; }
           if (!started && status.isLoaded) {
             started = true;
-            void (clip ? player.seekTo(clip.start_sec) : Promise.resolve()).then(() => player.play())
+            void (clip ? player.seekTo(clip.start_sec) : Promise.resolve()).then(async () => {
+              await prepareMediaPlayback(); player.play();
+            })
               .catch((cause: unknown) => { setError(message(cause)); stopCallPlayback(); });
           }
           if (started && (status.didJustFinish || clip && status.currentTime >= clip.end_sec)) stopCallPlayback();
@@ -331,6 +346,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         await player.play();
       } else {
         await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false, shouldRouteThroughEarpiece: false });
+        await prepareMediaPlayback();
         const player = createAudioPlayer({ uri: sample.uri }, { updateInterval: 150 });
         audioPlayer.current = player;
         let started = false;
@@ -340,7 +356,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           if (status.error) { setError(status.error); stopCallPlayback(); return; }
           if (!started && status.isLoaded) {
             started = true;
-            void (playable.length ? player.seekTo(playable[0]!.start_sec) : Promise.resolve()).then(() => player.play())
+            void (playable.length ? player.seekTo(playable[0]!.start_sec) : Promise.resolve()).then(async () => {
+              await prepareMediaPlayback(); player.play();
+            })
               .catch((cause: unknown) => { setError(message(cause)); stopCallPlayback(); });
           }
           if (!started || jumping) return;
@@ -443,6 +461,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
 
   async function stopRecording() {
     if (!recordingRef.current) return;
+    setFinishingRecording(true);
     if (!pausedRef.current) recordedMs.current += Date.now() - segmentStartedAt.current;
     recordingRef.current = false;
     pausedRef.current = false;
@@ -453,6 +472,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
     try {
+      let finishedSample: Sample;
       if (Platform.OS === 'web' && webRecorder.current) {
         const mediaRecorder = webRecorder.current;
         const mimeType = mediaRecorder.mimeType.split(';')[0] || 'audio/webm';
@@ -466,7 +486,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         webSampleUrl.current = uri;
         const name = mimeType === 'audio/mp4' ? 'voice-order.m4a' :
           mimeType === 'audio/ogg' ? 'voice-order.ogg' : 'voice-order.webm';
-        setSample({ uri, name, mimeType, file: new globalThis.File([blob], name, { type: mimeType }), durationSeconds });
+        finishedSample = { uri, name, mimeType, file: new globalThis.File([blob], name, { type: mimeType }), durationSeconds };
       } else {
       await recorder.stop();
       const uri = recorder.uri;
@@ -475,15 +495,19 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const mimeType = Platform.OS === 'web' ? 'audio/webm' : 'audio/mp4';
       const name = `voice-order.${Platform.OS === 'web' ? 'webm' : 'm4a'}`;
       const file = Platform.OS === 'web' ? new globalThis.File([await (await fetch(uri)).blob()], name, { type: mimeType }) : undefined;
-      setSample({ uri, name, mimeType, file, durationSeconds });
+      finishedSample = { uri, name, mimeType, file, durationSeconds,
+        playbackRanges: meterSpeechRanges(meterSamples.current, durationSeconds) };
       await setAudioModeAsync({ allowsRecording: false });
       }
-      setResult(null); setQuote(null); setNotice('Recording ready. Review consent, then process it.');
+      setSample(finishedSample);
+      setResult(null); setQuote(null);
+      if (consent) void processSample(finishedSample);
+      else setNotice('Recording ready. Confirm consent, then process it.');
     } catch (cause) { setError(message(cause)); }
     finally {
       await stopWebMeter();
       webRecorder.current?.stream.getTracks().forEach((track) => track.stop());
-      webRecorder.current = null; setRecording(false);
+      webRecorder.current = null; setRecording(false); setFinishingRecording(false);
     }
   }
   function armRecordingTimer() {
@@ -523,6 +547,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     setError(null); setNotice(null);
     setMeterHistory(Array(18).fill(0)); setMeterAvailable(true);
     recordedMs.current = 0; setRecordedSeconds(0); setPaused(false);
+    meterSamples.current = []; latestMeterDb.current = undefined;
     pausedRef.current = false;
     try {
       if (Platform.OS === 'web' && typeof MediaRecorder !== 'undefined') {
@@ -631,16 +656,17 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       alternative_extraction: result.extraction, alternative_matched: result.matched });
     setNotice('The order fields now use the other transcription. Review every item before saving.');
   }
-  async function processSample() {
-    if (!session || !sample || !consent) { setError('Select audio and confirm consent from every recorded speaker'); return; }
+  async function processSample(providedSample?: Sample) {
+    const selectedSample = providedSample ?? sample;
+    if (!session || !selectedSample || !consent) { setError('Select audio and confirm consent from every recorded speaker'); return; }
     setBusy(true); setError(null); setNotice(null); setQuote(null);
     try {
-      const uploaded = Platform.OS === 'web' && sample.file ? await prepareVoiceAudio(sample.file) : sample.file;
-      const preparedSample = uploaded && uploaded !== sample.file
-        ? { ...sample, file: uploaded, name: uploaded.name, mimeType: uploaded.type } : sample;
+      const uploaded = Platform.OS === 'web' && selectedSample.file ? await prepareVoiceAudio(selectedSample.file) : selectedSample.file;
+      const preparedSample = uploaded && uploaded !== selectedSample.file
+        ? { ...selectedSample, file: uploaded, name: uploaded.name, mimeType: uploaded.type } : selectedSample;
       if (Platform.OS === 'web') {
         if (preparedWebAudioUrl.current) URL.revokeObjectURL(preparedWebAudioUrl.current);
-        preparedWebAudioUrl.current = uploaded && uploaded !== sample.file ? URL.createObjectURL(uploaded) : null;
+        preparedWebAudioUrl.current = uploaded && uploaded !== selectedSample.file ? URL.createObjectURL(uploaded) : null;
       }
       const parsed = await commerceApi.processVoice(session.access_token, preparedSample);
       applyVoiceResult(parsed);
@@ -762,7 +788,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         {!recording ? <AppButton title="Record voice" icon="mic" onPress={() => void startRecording()} disabled={busy} /> : <>
           <AppButton title={paused ? 'Continue recording' : 'Pause recording'} icon={paused ? 'mic' : 'clock'}
             onPress={() => paused ? continueRecording() : pauseRecording()} disabled={busy} />
-          <AppButton title="Finish recording" variant="secondary" onPress={() => void stopRecording()} disabled={busy} />
+          <AppButton title="Finish recording" variant="secondary" onPress={() => void stopRecording()} disabled={busy || finishingRecording} />
         </>}
         <AppButton title="Upload audio" icon="plus" variant="secondary" onPress={() => void pickAudio()} disabled={busy || recording} />
       </Row>
@@ -783,7 +809,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: consent }} onPress={() => setConsent((value) => !value)} style={styles.consent}>
         <Text style={styles.body}>{consent ? '☑' : '☐'} I have consent from everyone recorded to process this audio for an order. Whisper checks it first. If a word, quantity or price is unclear, the app may check it with Sarvam. Temporary audio stays on this device for review until you confirm or discard it.</Text>
       </Pressable>
-      <AppButton title={busy ? 'Processing…' : 'Transcribe and extract'} icon="spark" onPress={() => void processSample()} disabled={!sample || !consent || busy || loading || recording} />
+      <AppButton title={busy ? 'Processing…' : finishingRecording ? 'Preparing recording…' : 'Transcribe and extract'}
+        icon="spark" onPress={() => void processSample()} disabled={!sample || !consent || busy || loading || recording || finishingRecording} />
+      {consent ? <Text style={styles.hint}>With consent checked, Finish recording starts transcription automatically.</Text> : null}
       <Text style={styles.hint}>Clear orders return after the first pass. Uncertain details may take longer for a second check.</Text>
       {busy ? <ActivityIndicator color={colors.primary} /> : null}
     </AppCard>

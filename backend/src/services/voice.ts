@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { env } from '../config/env.js';
 import { segmentCallAudio } from './callAudioSegments.js';
 
-export type AudioSample = { buffer: Buffer; mimeType: string; filename: string; source?: 'call' | 'memo'; forceComparison?: boolean };
+export type AudioSample = { buffer: Buffer; mimeType: string; filename: string; source?: 'call' | 'memo'; forceComparison?: boolean;
+  playbackRanges?: { start_sec: number; end_sec: number }[] };
 export type SpeechResult = { transcript: string; language_code: string | null; provider: string;
   words?: { word: string; start: number; end: number }[];
   quality?: { avgLogprob: number | null; maxCompressionRatio: number | null; maxNoSpeechProb: number | null } };
@@ -276,10 +277,14 @@ export async function recoverVoiceFieldsWithBackup(sample: AudioSample, keyterms
     replacedByBackupIndices: [] as number[], alternativeSpeech: null as SpeechResult | null,
     alternativeExtraction: null as Extraction | null, backupWarning: null as string | null };
   const firstMatched = matchExtraction(extraction, speech.transcript, products, contacts);
-  const needsCatalogRecovery = products.length > 0 && firstMatched.lines.some((line) => !line.product_id || !line.product_unit_id);
+  const needsCatalogRecovery = products.length > 0 && firstMatched.lines.some((line) =>
+    line.product_id ? !line.product_unit_id : line.suggestions.length > 0);
   const suspectPrimary = suspectWhisperResult(speech, extraction);
-  const needsClarification = extraction.items.length === 0 || extraction.items.some((item) => item.ambiguous || item.confidence < 0.6 ||
-    item.quantity === null || !item.product_name || !item.unit_name);
+  const needsClarification = extraction.items.length === 0 || extraction.items.some((item) =>
+    item.confidence < 0.6 || item.quantity === null ||
+    (item.price_basis !== 'budget' && item.price_basis !== 'line_total' && (item.rate === null || !item.rate_unit)) ||
+    !item.product_name || !item.unit_name || item.ambiguous && (!item.evidence ||
+      !normal(speech.transcript).includes(normal(item.evidence))));
   // "डेढ़" and "ढाई" are easily confused by ASR. Check only these rare
   // fractional quantities with the backup, then let the supplier resolve any
   // disagreement against the recording instead of silently changing a bill.
