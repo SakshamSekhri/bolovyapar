@@ -53,6 +53,9 @@ test('Whisper checks uncertain drafts and leaves a complete fast draft alone',()
   const mismatch='तीन किलो रुचि तेल 50 रुपये प्रति लीटर';
   assert.equal(parseCounterTranscript(mismatch,[]).lines[0]?.unit_needs_review,true);
   assert.equal(counterNeedsCloudCheck(mismatch,[],0.8),false);
+  const reverse='तीन लीटर रुचि तेल 50 रुपये प्रति किलो';
+  assert.equal(parseCounterTranscript(reverse,[]).lines[0]?.unit_needs_review,true);
+  assert.equal(counterNeedsCloudCheck(reverse,[],0.8),false);
   const roman='teen kilo ruchi ka tel pachas ruppee per liter';
   assert.equal(parseCounterTranscript(roman,[]).lines[0]?.unit_needs_review,true);
   assert.equal(counterNeedsCloudCheck(roman,[],0.8),false);
