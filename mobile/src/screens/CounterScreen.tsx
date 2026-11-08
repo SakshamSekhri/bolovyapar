@@ -402,6 +402,7 @@ export function CounterScreen({navigation}:Props) {
         {id:input.id,input,createdAt:new Date().toISOString(),lastError:null}]);
       if(heldId)setHeld((current)=>current.filter((bill)=>bill.id!==heldId));
       setLines([]);setActiveHeldId(null);setCustomerId(null);setRetailerContactId(null);
+      setLastSale(null);
       setNotice('Sale saved on this device. Ready for the next customer; syncing receipt and stock.');setError(null);
       void (async()=>{
         if(heldId)try {await counterStore.removeHeld(userId,heldId);}
@@ -595,6 +596,14 @@ export function CounterScreen({navigation}:Props) {
           disabled={!ready} onPress={()=>void checkout(paymentMethod)} /></Row>
       {!ready && lines.length?<Text style={styles.warning}>Complete and check every item and buyer before checkout. No popup is required.</Text>:null}
     </AppCard>
+    {pending.length?<AppCard style={styles.card}><Text style={styles.heading}>Sale saved · receipt syncing</Text>
+      {pending.map((sale)=><View key={sale.id} style={styles.catalogRow}>
+        <Text style={sale.lastError?.startsWith('Needs review:')?styles.warning:styles.hint}>
+          {rupees(sale.input.expected_total_paise)} · {sale.lastError??'Saved on this device; waiting for official receipt'}
+        </Text>
+        {sale.lastError?.startsWith('Needs review:')?<AppButton title="Edit this sale" variant="secondary"
+          onPress={()=>void restorePending(sale)} />:null}
+      </View>)}<AppButton title="Retry sync" variant="secondary" onPress={()=>void flushPending()} /></AppCard>:null}
     {lastSale?<AppCard style={styles.card}><Text style={styles.heading}>Receipt #{lastSale.receipt_number} ready</Text>
       <Text style={styles.hint}>{rupees(lastSale.total_paise)} · {lastSale.payment_method==='cash'?'Cash paid':'Khata credit'}</Text>
       <Row><AppButton title="Download PDF" variant="secondary" onPress={()=>void shareReceipt('download')} />
@@ -605,14 +614,6 @@ export function CounterScreen({navigation}:Props) {
         onPress={()=>void shareReceipt('whatsapp')} />
       <Text style={styles.hint}>Share PDF lets you choose WhatsApp or another app. The number button opens a prefilled text message.</Text>
     </AppCard>:null}
-    {pending.length?<AppCard style={styles.card}><Text style={styles.heading}>Sales waiting to sync</Text>
-      {pending.map((sale)=><View key={sale.id} style={styles.catalogRow}>
-        <Text style={sale.lastError?.startsWith('Needs review:')?styles.warning:styles.hint}>
-          {rupees(sale.input.expected_total_paise)} · {sale.lastError??'Queued on this device'}
-        </Text>
-        {sale.lastError?.startsWith('Needs review:')?<AppButton title="Edit this sale" variant="secondary"
-          onPress={()=>void restorePending(sale)} />:null}
-      </View>)}<AppButton title="Retry sync" variant="secondary" onPress={()=>void flushPending()} /></AppCard>:null}
     {lowStock.length?<AppCard style={styles.card}><Text style={styles.heading}>Low stock</Text>
       {lowStock.map((product)=><Text key={product.id} style={styles.warning}>{product.name} · {decimal(product.stock_quantity_milli!,3)} {product.unit_name} left</Text>)}
       {lowStock.some((item)=>item.supplier_business_id)?<AppButton title="Call supplier to restock" icon="call"

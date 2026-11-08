@@ -187,7 +187,7 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
           if (reviewPlayer !== player) return@setOnPreparedListener
           try {
             reviewEnhancer = LoudnessEnhancer(player.audioSessionId).apply {
-              setTargetGain(600)
+              setTargetGain(1200)
               enabled = true
             }
           } catch (_: Exception) { /* Some devices do not support this optional effect. */ }

@@ -90,9 +90,18 @@ export function itemPlaybackClips(items: { evidence: string; product_name?: stri
 export function selectSpeechRanges(client: PlaybackRange[], analyzed: PlaybackRange[], timed: PlaybackRange[]) {
   const hasLongPause = (ranges: PlaybackRange[]) => ranges.some((range, index) =>
     index > 0 && range.start_sec - ranges[index - 1]!.end_sec >= 1.2);
-  return [client, analyzed, timed].find(hasLongPause) ??
+  const selected = [client, analyzed, timed].find(hasLongPause) ??
     [timed, analyzed, client].find((ranges) => ranges.length > 1) ??
     [analyzed, timed, client].find((ranges) => ranges.length > 0) ?? [];
+  // A noisy handset meter can start a client range at zero despite several
+  // silent seconds. The server's decoded-audio check can trim that leading gap.
+  const firstSpeech = analyzed[0];
+  if (selected.length && firstSpeech && firstSpeech.end_sec - firstSpeech.start_sec >= 0.5 &&
+    firstSpeech.start_sec >= 1.2 && selected[0]!.start_sec + 0.8 < firstSpeech.start_sec) {
+    return selected.map((range) => ({ ...range })).filter((range) => range.end_sec > firstSpeech.start_sec)
+      .map((range) => ({ ...range, start_sec: Math.max(range.start_sec, firstSpeech.start_sec) }));
+  }
+  return selected;
 }
 
 export async function processVoiceOrder(supplierBusinessId: string, sample: AudioSample, retailerBusinessId?: string) {

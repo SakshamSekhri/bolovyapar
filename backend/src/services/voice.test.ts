@@ -73,6 +73,34 @@ test('review chooses an analyzed long pause when the phone meter produced one co
   assert.deepEqual(selectSpeechRanges(client, analyzed, client), analyzed);
 });
 
+test('review playback skips opening silence even when the phone meter begins at zero', () => {
+  assert.deepEqual(selectSpeechRanges([{ start_sec: 0, end_sec: 9 }],
+    [{ start_sec: 2.1, end_sec: 3.4 }, { start_sec: 6, end_sec: 8.5 }], []),
+  [{ start_sec: 2.1, end_sec: 3.4 }, { start_sec: 6, end_sec: 8.5 }]);
+  assert.deepEqual(selectSpeechRanges([{ start_sec: 0, end_sec: 3 }, { start_sec: 6, end_sec: 8 }],
+    [{ start_sec: 2, end_sec: 3 }, { start_sec: 6, end_sec: 8 }], []),
+  [{ start_sec: 2, end_sec: 3 }, { start_sec: 6, end_sec: 8 }]);
+});
+
+test('price-first spoken amount stays a line total for different products and units', () => {
+  for (const [text, product, quantity, unit, total, rate] of [
+    ['100 रुपये की 2 किलो मसूर दाल', 'मसूर दाल', 2, 'किलो', 100, 5000],
+    ['₹100 की 2 किलो मसूर दाल', 'मसूर दाल', 2, 'किलो', 100, 5000],
+    ['75 रुपये के 3 पैकेट बिस्कुट', 'बिस्कुट', 3, 'पैकेट', 75, 2500],
+    ['60 rupees for 2 litre oil', 'oil', 2, 'litre', 60, 3000]
+  ] as const) {
+    const extracted = { ...sample.items[0]!, product_name: product, quantity, unit_name: unit,
+      rate: total, rate_unit: unit, price_basis: 'per_unit' as const, spoken_total: null,
+      evidence: text };
+    const normalized = normalizeMarketExtraction({ ...sample, items: [extracted] }, text);
+    assert.equal(normalized.items[0]?.price_basis, 'line_total', text);
+    assert.equal(normalized.items[0]?.spoken_total, total, text);
+    const matched = matchExtraction(normalized, text, [], []).lines[0]!;
+    assert.equal(matched.rate_paise, rate, text);
+    assert.match(matched.issues.join(' '), /implied unit rate needs review/, text);
+  }
+});
+
 test('review splits a pause even when steady background noise keeps the microphone level up', () => {
   const pcm = Buffer.alloc(16000 * 8 * 2);
   for (let frame = 0; frame < 16000 * 8; frame++) {

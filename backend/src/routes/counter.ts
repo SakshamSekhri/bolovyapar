@@ -367,17 +367,24 @@ counterRouter.post('/sales', handle(async (request, response) => {
       values($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`, [data.id,owner.id,data.customer_id,
       data.retailer_contact_id,data.payment_method,number.rows[0].last_number,totals.subtotal_paise,
       totals.discount_paise,totals.total_paise])).rows[0];
-    for (let position = 0; position < calculated.length; position++) {
-      const line = calculated[position]!;
-      await client.query(`insert into public.counter_sale_lines
-        (sale_id,product_id,product_name,unit_name,quantity_milli,price_basis,rate_paise,line_total_paise,
-         discount_bps,gross_paise,discount_paise,total_paise,position)
-        values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`, [sale.id,line.product_id,
-        line.product_name,line.unit_name,line.quantity_milli,line.price_basis,
-        line.price_basis==='per_unit'?line.rate_paise:null,
-        line.price_basis==='line_total'?line.line_total_paise:null,line.discount_bps,
-        line.bill.gross_paise,line.bill.discount_paise,line.bill.total_paise,position]);
-    }
+    const saleLines = calculated.map((line,position) => ({
+      product_id:line.product_id,product_name:line.product_name,unit_name:line.unit_name,
+      quantity_milli:line.quantity_milli,price_basis:line.price_basis,
+      rate_paise:line.price_basis==='per_unit'?line.rate_paise:null,
+      line_total_paise:line.price_basis==='line_total'?line.line_total_paise:null,
+      discount_bps:line.discount_bps,gross_paise:line.bill.gross_paise,
+      discount_paise:line.bill.discount_paise,total_paise:line.bill.total_paise,position
+    }));
+    await client.query(`insert into public.counter_sale_lines
+      (sale_id,product_id,product_name,unit_name,quantity_milli,price_basis,rate_paise,line_total_paise,
+       discount_bps,gross_paise,discount_paise,total_paise,position)
+      select $1::uuid, item.product_id,item.product_name,item.unit_name,item.quantity_milli,
+        item.price_basis,item.rate_paise,item.line_total_paise,item.discount_bps,item.gross_paise,
+        item.discount_paise,item.total_paise,item.position
+      from jsonb_to_recordset($2::jsonb) as item(product_id uuid,product_name text,unit_name text,
+        quantity_milli bigint,price_basis text,rate_paise bigint,line_total_paise bigint,
+        discount_bps integer,gross_paise bigint,discount_paise bigint,total_paise bigint,position integer)`,
+    [sale.id,JSON.stringify(saleLines)]);
     const updatedProducts = [];
     const wholesaleRemoved = new Map<string,bigint>();
     for (const productId of productIds) {

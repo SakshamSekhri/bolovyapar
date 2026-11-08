@@ -17,6 +17,20 @@ test('explicit total remains exact instead of dividing into an imprecise unit ra
   assert.equal(line.basis_needs_review,false);
 });
 
+test('price-first wording bills the spoken amount as the whole line across products and units',()=>{
+  const result=parseCounterTranscript('100 रुपये की 2 किलो मसूर दाल, ₹75 की 3 पैकेट बिस्कुट, 60 rupees for 2 litre oil',[]);
+  assert.equal(result.unparsed.length,0);
+  assert.deepEqual(result.lines.map((line)=>[line.product_name,line.quantity_milli,line.unit_name,
+    line.price_basis,line.amount_paise,line.basis_needs_review]),[
+    ['मसूर दाल',2000,'kg','line_total',10000,false],
+    ['बिस्कुट',3000,'packet','line_total',7500,false],
+    ['oil',2000,'L','line_total',6000,false]
+  ]);
+  const words=parseCounterTranscript('सौ रुपये की दो किलो चीनी',[]).lines[0];
+  assert.equal(words?.amount_paise,10000);
+  assert.equal(words?.quantity_milli,2000);
+});
+
 test('Hindi amounts, unit conversion and catalog price resolve locally', () => {
   const catalog=[{id:'p1',name:'Maida',aliases:['मैदा'],unit_name:'kg',price_paise:10000}];
   const [line]=parseCounterTranscript('पांच सौ ग्राम मैदा',catalog).lines;

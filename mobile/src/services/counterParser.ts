@@ -42,7 +42,7 @@ const unitMap: Record<string, { name: string; factor: number }> = {
   pav: { name:'kg',factor:0.25 }, pao: { name:'kg',factor:0.25 }, पाव: { name:'kg',factor:0.25 },
   paun: { name:'kg',factor:0.75 }, पौन: { name:'kg',factor:0.75 }
 };
-const currency = /^(?:₹|rs\.?|inr|rupees?|ruppees?|rupaye|rupiya|rupay|रुपये|रुपए|रुपया|रुपयेका|रु\.?|रूपये)$/iu;
+const currency = /^(?:₹|rs\.?|inr|rupees?|ruppees?|rupaye|rupiya|rupay|रुपये|रुपए|रुपय|रुपया|रुपयेका|रु\.?|रूपये)$/iu;
 const filler = /^(?:का|की|के|ka|ki|ke|है|hai|is|the|at|for)$/iu;
 const perWord = /^(?:per|each|प्रति|हरेक)$/iu;
 const totalWord = /^(?:total|कुल|सबके|सभी|पूरे)$/iu;
@@ -98,6 +98,18 @@ function readNumber(tokens: string[], start: number): { value: number; end: numb
 }
 
 function unit(value: string) { return unitMap[value.toLocaleLowerCase('en-IN').replace(/[.,]$/,'')]; }
+function priceFirst(tokens:string[]) {
+  const offset=currency.test(tokens[0]??'')?1:0;
+  const amount=readNumber(tokens,offset);
+  if(!amount || !currency.test(tokens[amount.end]??'') && !offset) return null;
+  const afterCurrency=offset?amount.end:amount.end+1;
+  if(!/^(?:की|का|के|ki|ka|ke|for|worth)$/iu.test(tokens[afterCurrency]??'')) return null;
+  const quantity=readNumber(tokens,afterCurrency+1);
+  if(!quantity || quantity.value<=0 || !unit(tokens[quantity.end]??'') ||
+    quantity.end+1>=tokens.length) return null;
+  return {amount:amount.value,quantity,quantityStart:afterCurrency+1,
+    unitIndex:quantity.end,nameStart:quantity.end+1};
+}
 function conversion(from: string,to: string) {
   if (from===to) return 1;
   if (from==='g' && to==='kg' || from==='ml' && to==='L') return 0.001;
@@ -113,7 +125,8 @@ function segments(transcript: string) {
     .split(/[,;।\n]+/u).map((part)=>part.trim()).filter(Boolean);
   const joined:string[]=[];
   for(const part of raw) {
-    if(joined.length && part.startsWith('₹')) joined[joined.length-1]+=` ${part}`;
+    if(joined.length && part.startsWith('₹') && !priceFirst(part.split(/\s+/u)))
+      joined[joined.length-1]+=` ${part}`;
     else joined.push(part);
   }
   return joined.flatMap((part)=>{
@@ -137,6 +150,7 @@ function segments(transcript: string) {
       for(let index=1;index<tokens.length;index++) {
         const number=readNumber(tokens,index);
         if(!number || !unit(tokens[number.end]??'')) continue;
+        if(index===priceFirst(tokens)?.quantityStart) continue;
         // A fresh quantity/unit after a stated price starts the next item even
         // when Android recognition omits punctuation between spoken items.
         if(!hasCompletedPrice(index) || number.end+1>=tokens.length) continue;
@@ -153,7 +167,8 @@ export function parseCounterTranscript(transcript: string,catalog: CounterCatalo
   const unparsed: string[]=[];
   for(const evidence of segments(transcript)) {
     const tokens=evidence.split(/\s+/).filter(Boolean);
-    let quantity=readNumber(tokens,0);
+    const firstPrice=priceFirst(tokens);
+    let quantity=firstPrice?.quantity??readNumber(tokens,0);
     let start=quantity?.end ?? 0;
     const firstUnit=unit(tokens[0] ?? '');
     if (!quantity && firstUnit && firstUnit.factor!==1) { quantity={value:1,end:0};start=0; }
@@ -164,7 +179,9 @@ export function parseCounterTranscript(transcript: string,catalog: CounterCatalo
       !(possibleUnit.factor!==1 && tokens.length===start+2 && readNumber(tokens,start+1))) {
       spokenUnit=possibleUnit.name;factor=possibleUnit.factor;start++;
     }
-    const remainder=tokens.slice(start);
+    const remainder=firstPrice?tokens.slice(firstPrice.nameStart):tokens.slice(start);
+    if(firstPrice) {spokenUnit=unit(tokens[firstPrice.unitIndex]!)!.name;
+      factor=unit(tokens[firstPrice.unitIndex]!)!.factor;}
     let priceStart=-1,priceEnd=-1,priceValue:number|null=null;
     for(let index=0;index<remainder.length;index++) {
       const number=readNumber(remainder,index);
@@ -202,18 +219,19 @@ export function parseCounterTranscript(transcript: string,catalog: CounterCatalo
     const ratio=conversion(spokenUnit,normalizedOutputUnit);
     const quantityMilli=decimalMilli(quantity.value*factor*(ratio ?? 1));
     if (!Number.isSafeInteger(quantityMilli) || quantityMilli<=0) {unparsed.push(evidence);continue;}
-    const priceBasis=explicitTotal?'line_total':'per_unit';
-    const spokenPaise=priceValue===null?null:Math.round(priceValue*100);
+    const priceBasis=firstPrice || explicitTotal?'line_total':'per_unit';
+    const spokenPaise=firstPrice?Math.round(firstPrice.amount*100):
+      priceValue===null?null:Math.round(priceValue*100);
     const rateRatio=rateUnit?conversion(normalizedOutputUnit,rateUnit):1;
     const convertedRate=spokenPaise!==null && rateRatio!==null?spokenPaise*rateRatio:null;
     const rateNeedsReview=convertedRate!==null && !Number.isInteger(convertedRate);
     const amount=unitMismatch || rateNeedsReview ? null :
       spokenPaise===null?product?.price_paise??null:
-      explicitTotal?spokenPaise:convertedRate;
+      priceBasis==='line_total'?spokenPaise:convertedRate;
     if (amount!==null && (!Number.isSafeInteger(amount)||amount<0)) {unparsed.push(evidence);continue;}
     lines.push({product_id:product?.id??null,product_name:product?.name??spokenName,
       unit_name:outputUnit,quantity_milli:quantityMilli,price_basis:priceBasis,
-      amount_paise:amount,basis_needs_review:spokenPaise!==null && !explicitTotal && !explicitPer && quantityMilli!==1000,
+      amount_paise:amount,basis_needs_review:spokenPaise!==null && priceBasis!=='line_total' && !explicitPer && quantityMilli!==1000,
       unit_needs_review:unitMismatch || rateNeedsReview,spoken_price:(unitMismatch || rateNeedsReview) && spokenPaise!==null
         ? `₹${(spokenPaise/100).toFixed(2)} per ${rateUnit}`:null,evidence});
   }
