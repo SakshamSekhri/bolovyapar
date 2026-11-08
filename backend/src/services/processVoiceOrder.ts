@@ -3,6 +3,7 @@ import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { extractOrder, matchExtraction, recoverVoiceFieldsWithBackup, transcribeWithFallback,
   type AudioSample, type CatalogContact, type CatalogProduct, type SpeechResult } from './voice.js';
+import { detectAudioPlaybackRanges, type PlaybackRange } from './audioPlaybackRanges.js';
 
 export function evidenceClip(evidence: string, words: SpeechResult['words']) {
   if (!evidence || !words?.length) return null;
@@ -38,10 +39,38 @@ export function speechPlaybackRanges(words: SpeechResult['words']) {
     end_sec: Math.round(range.end_sec * 10) / 10 }));
 }
 
+export function itemPlaybackClips(items: { evidence: string; product_name?: string }[], words: SpeechResult['words'], ranges: PlaybackRange[]) {
+  const exact = items.map((item) => evidenceClip(item.evidence, words));
+  const normalized = (value: string) => value.normalize('NFKC').toLocaleLowerCase('en-IN')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+  const heard = words?.map((word) => normalized(word.word)) ?? [];
+  const anchors = items.map((item) => {
+    const name = normalized(item.product_name ?? '').split(/\s+/).filter(Boolean);
+    if (!name.length || !words?.length) return -1;
+    const matches = heard.flatMap((_, index) => name.every((token, offset) => heard[index + offset] === token) ? [index] : []);
+    return matches.length === 1 ? matches[0]! : -1;
+  });
+  // A pause between each spoken item gives an unambiguous sequential clip even
+  // when Whisper's words differ from the chosen backup transcription.
+  return exact.map((clip, index) => {
+    if (clip) return clip;
+    if (ranges.length === items.length) return ranges[index] ?? null;
+    const anchor = anchors[index]!;
+    if (anchor < 0 || !words) return null;
+    const next = anchors.slice(index + 1).find((value) => value > anchor);
+    const start_sec = Math.max(0, words[anchor]!.start - 1.4);
+    const end_sec = Math.min(words.at(-1)!.end, words[anchor]!.end + 3.5,
+      next === undefined ? Infinity : words[next]!.start - 0.1);
+    return end_sec > start_sec ? { start_sec: Math.round(start_sec * 10) / 10,
+      end_sec: Math.round(end_sec * 10) / 10 } : null;
+  });
+}
+
 export async function processVoiceOrder(supplierBusinessId: string, sample: AudioSample, retailerBusinessId?: string) {
   const startedAt = Date.now();
   if (!env.GROQ_API_KEY) throw new Error('Groq API key is not configured');
   if (!pool) throw new Error('Database is not configured');
+  const playbackRangesPromise = detectAudioPlaybackRanges(sample).catch(() => [] as PlaybackRange[]);
   const client = await pool.connect();
   let products: CatalogProduct[]; let contacts: CatalogContact[]; let linkedContactId: string | null = null;
   try {
@@ -85,18 +114,30 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   for (const index of recoveredRateIndices) matched.lines[index]?.issues.push('Price recovered from backup transcription; verify it against the audio');
   for (const index of recoveredProductIndices) matched.lines[index]?.issues.push('Product name recovered from backup transcription; verify it against the audio');
   for (const index of replacedByBackupIndices) matched.lines[index]?.issues.push('Backup transcription selected; verify this item’s name, quantity, unit and price against the audio');
+  for (const [index,item] of extraction.items.entries()) {
+    if(item.quantity===1.5 || item.quantity===2.5)
+      matched.lines[index]?.issues.push('Fractional quantity: replay the audio and verify whether it was 1.5 or 2.5 before billing');
+    const other=alternativeExtraction?.items.length===extraction.items.length ? alternativeExtraction.items[index] : null;
+    if(item.quantity!==null && other?.quantity!==null && other?.quantity!==undefined &&
+      item.quantity!==other.quantity)
+      matched.lines[index]?.issues.push(`Transcriptions disagree on quantity: ${item.quantity} versus ${other.quantity}. Check the audio before billing`);
+  }
   if (backupWarning && sample.source === 'call')
     for (const line of matched.lines) line.issues.push(backupWarning);
   const alternativeMatched = alternativeSpeech && alternativeExtraction
     ? matchExtraction(alternativeExtraction, alternativeSpeech.transcript, products, contacts) : null;
-  const clips = extraction.items.map((item) => evidenceClip(item.evidence, speech.words));
-  const speechRanges = speechPlaybackRanges(speech.words ?? firstSpeech.words);
+  const detectedRanges = await playbackRangesPromise;
+  const timedWords = speech.words ?? firstSpeech.words;
+  const speechRanges = detectedRanges.length ? detectedRanges : speechPlaybackRanges(timedWords);
+  const clips = itemPlaybackClips(extraction.items, timedWords, detectedRanges);
+  const alternativeClips = alternativeExtraction ? itemPlaybackClips(alternativeExtraction.items, timedWords, detectedRanges) : null;
   const publicSpeech = { ...speech };
   delete publicSpeech.words;
   const publicAlternative = alternativeSpeech ? { ...alternativeSpeech } : null;
   if (publicAlternative) delete publicAlternative.words;
   return { speech: publicSpeech, alternative_speech: publicAlternative, alternative_extraction: alternativeExtraction,
     alternative_matched: alternativeMatched, extraction, matched,
-    backup_warning: backupWarning, audio_clips: clips, speech_ranges: speechRanges,
+    backup_warning: backupWarning, audio_clips: clips, alternative_audio_clips: alternativeClips,
+    speech_ranges: speechRanges,
     consent_recorded_at: new Date().toISOString(), audio_retained: false };
 }

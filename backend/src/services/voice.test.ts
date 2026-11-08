@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { matchExtraction, normalizeMarketExtraction, recoverVoiceFieldsWithBackup, suspectWhisperResult, transcribeWithFallback, whisperPrompt, type AudioSample, type Extraction, type SpeechProvider } from './voice.js';
-import { evidenceClip, speechPlaybackRanges } from './processVoiceOrder.js';
+import { evidenceClip, itemPlaybackClips, speechPlaybackRanges } from './processVoiceOrder.js';
+import { activeAudioRanges, detectAudioPlaybackRanges } from './audioPlaybackRanges.js';
 
 test('review clip follows exact spoken item evidence and avoids a different item', () => {
   const words = [
@@ -23,6 +24,58 @@ test('review playback skips long silence while preserving speech edges', () => {
     { start_sec: 6.7, end_sec: 7.8 }
   ]);
   assert.deepEqual(speechPlaybackRanges(undefined), []);
+});
+
+test('review playback skips a five-second pause and keeps item clips separate', () => {
+  const pcm = Buffer.alloc(16000 * 8 * 2);
+  for (const [start, end] of [[0.5, 1.5], [6.5, 7.5]] as [number, number][])
+    for (let frame = Math.round(start * 16000); frame < end * 16000; frame++)
+      pcm.writeInt16LE(frame % 2 ? 7000 : -7000, frame * 2);
+  const ranges = activeAudioRanges(pcm);
+  assert.equal(ranges.length, 2);
+  assert.ok(ranges[0]!.end_sec < 2);
+  assert.ok(ranges[1]!.start_sec > 6);
+  const clips = itemPlaybackClips([{ evidence: 'पहला उत्पाद' }, { evidence: 'दूसरा उत्पाद' }], undefined, ranges);
+  assert.deepEqual(clips, ranges);
+  assert.deepEqual(itemPlaybackClips([{ evidence: 'पहला' }, { evidence: 'दूसरा' }, { evidence: 'तीसरा' }], undefined, ranges),
+    [null, null, null]);
+  const anchored = itemPlaybackClips([{ evidence: '', product_name: 'मैदा' },
+    { evidence: '', product_name: 'तेल' }], [
+    { word: 'दो', start: 0, end: 0.2 }, { word: 'किलो', start: 0.3, end: 0.5 },
+    { word: 'मैदा', start: 0.6, end: 0.9 }, { word: 'सौ', start: 1.0, end: 1.3 },
+    { word: 'एक', start: 2.0, end: 2.2 }, { word: 'लीटर', start: 2.3, end: 2.5 },
+    { word: 'तेल', start: 2.6, end: 2.9 }, { word: 'पचास', start: 3.0, end: 3.5 }
+  ], []);
+  assert.ok(anchored[0] && anchored[0].end_sec < 2.6);
+  assert.ok(anchored[1] && anchored[1].start_sec < 2.6);
+});
+
+test('uploaded WAV audio yields review ranges without keeping the silent pause', async () => {
+  const pcm = Buffer.alloc(16000 * 8 * 2);
+  for (const [start, end] of [[0.5, 1.5], [6.5, 7.5]] as [number, number][])
+    for (let frame = Math.round(start * 16000); frame < end * 16000; frame++)
+      pcm.writeInt16LE(frame % 2 ? 7000 : -7000, frame * 2);
+  const wav = Buffer.alloc(44 + pcm.length);
+  wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write('data', 36); wav.writeUInt32LE(pcm.length, 40); pcm.copy(wav, 44);
+  const ranges = await detectAudioPlaybackRanges({ buffer: wav, mimeType: 'audio/wav', filename: 'test.wav' });
+  assert.equal(ranges.length, 2);
+  assert.ok(ranges[1]!.start_sec - ranges[0]!.end_sec > 4);
+});
+
+test('spoken ढाई corrects an extracted 1.5 only on its own item', () => {
+  const mistaken = { ...sample.items[0]!, product_name: 'मैदा', quantity: 1.5,
+    unit_name: 'किलो', evidence: 'ढाई किलो मैदा सौ रुपये किलो' };
+  const other = { ...sample.items[0]!, product_name: 'चीनी', quantity: 1.5,
+    unit_name: 'किलो', evidence: 'डेढ़ किलो चीनी चालीस रुपये किलो' };
+  const text = 'ढाई किलो मैदा सौ रुपये किलो, डेढ़ किलो चीनी चालीस रुपये किलो';
+  const corrected = normalizeMarketExtraction({ ...sample, items: [mistaken, other] }, text);
+  assert.equal(corrected.items[0]?.quantity, 2.5);
+  assert.equal(corrected.items[1]?.quantity, 1.5);
+  assert.equal(corrected.items[0]?.ambiguous, true);
 });
 
 test('bare Hindi wholesale prices become reviewable unit rates but explicit totals do not', () => {
@@ -97,6 +150,26 @@ test('a complete Whisper order with an empty catalog does not pay for a second t
   assert.equal(backupCalls, 0);
   assert.equal(result.alternativeSpeech, null);
   assert.equal(result.extraction.items[0]?.rate, 100);
+});
+
+test('a complete 1.5 quantity gets a backup check without silently becoming 2.5', async () => {
+  const audio: AudioSample = { buffer: Buffer.from('synthetic'), mimeType: 'audio/wav', filename: 'fraction.wav' };
+  const firstText='डेढ़ किलो चीनी सौ रुपये किलो';
+  const secondText='ढाई किलो चीनी सौ रुपये किलो';
+  const item={...sample.items[0]!,product_name:'चीनी',quantity:1.5,unit_name:'किलो',
+    rate:100,rate_unit:'किलो',price_basis:'per_unit' as const,evidence:firstText,
+    confidence:0.95,ambiguous:false};
+  const first:Extraction={...sample,retailer_name:null,retailer_evidence:null,items:[item]};
+  let backupCalls=0;
+  const backup:SpeechProvider={async transcribe(){backupCalls++;return {
+    transcript:secondText,language_code:'hi-IN',provider:'sarvam:saaras:v4'};}};
+  const result=await recoverVoiceFieldsWithBackup(audio,[],
+    {transcript:firstText,language_code:'hi',provider:'groq:whisper-large-v3-turbo'},
+    first,[],[],backup,async()=>({...first,items:[{...item,quantity:2.5,evidence:secondText}]}));
+  assert.equal(backupCalls,1);
+  assert.equal(result.speech.provider,'groq:whisper-large-v3-turbo');
+  assert.equal(result.extraction.items[0]?.quantity,1.5);
+  assert.equal(result.alternativeExtraction?.items[0]?.quantity,2.5);
 });
 
 test('suspect call Whisper text uses a complete evidenced Sarvam order', async () => {

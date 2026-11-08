@@ -278,7 +278,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         player.onerror = () => { setError('Could not play this call audio'); stopCallPlayback(); };
         await player.play();
       } else {
-        await setAudioModeAsync({ playsInSilentMode: true });
+        await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false, shouldRouteThroughEarpiece: false });
         const player = createAudioPlayer({ uri: url }, { updateInterval: 150 });
         audioPlayer.current = player;
         let started = false;
@@ -296,13 +296,21 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     } catch (cause) { setError(message(cause)); stopCallPlayback(); }
   }
 
-  async function playMemoAudio(key: string, clip?: { start_sec: number; end_sec: number } | null) {
+  async function playMemoAudio(key: string, clip?: { start_sec: number; end_sec: number } | null, original = false) {
     if (!sample) return;
+    if (key.startsWith('memo-') && key !== 'memo-full' && !clip && !original) {
+      setError('A reliable short clip is unavailable for this item. Use the order recording above to check it.');
+      return;
+    }
     if (playingAudio === key) { stopCallPlayback(); return; }
     stopCallPlayback(); setError(null);
     const timed = result?.speech_ranges ?? [];
+    if (!clip && !original && !timed.length) {
+      setError('Spoken-part timing is unavailable for this recording. You can play the original recording instead.');
+      return;
+    }
     const ranges = clip ? timed.filter((range) => range.end_sec > clip.start_sec && range.start_sec < clip.end_sec)
-      .map((range) => ({ start_sec: Math.max(range.start_sec, clip.start_sec), end_sec: Math.min(range.end_sec, clip.end_sec) })) : timed;
+      .map((range) => ({ start_sec: Math.max(range.start_sec, clip.start_sec), end_sec: Math.min(range.end_sec, clip.end_sec) })) : original ? [] : timed;
     const playable = ranges.length ? ranges : clip ? [clip] : [];
     let position = 0;
     try {
@@ -322,7 +330,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         player.onerror = () => { setError('Could not play the voice order'); stopCallPlayback(); };
         await player.play();
       } else {
-        await setAudioModeAsync({ playsInSilentMode: true });
+        await setAudioModeAsync({ playsInSilentMode: true, allowsRecording: false, shouldRouteThroughEarpiece: false });
         const player = createAudioPlayer({ uri: sample.uri }, { updateInterval: 150 });
         audioPlayer.current = player;
         let started = false;
@@ -618,8 +626,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       ...item, issues: item.issues.includes(warning) ? item.issues : [...item.issues, warning]
     })) };
     applyVoiceResult({ ...result, speech: result.alternative_speech, extraction: result.alternative_extraction,
-      matched: otherMatched, audio_clips: [], alternative_speech: result.speech, alternative_extraction: result.extraction,
-      alternative_matched: result.matched });
+      matched: otherMatched, audio_clips: result.alternative_audio_clips ?? [],
+      alternative_audio_clips: result.audio_clips ?? [], alternative_speech: result.speech,
+      alternative_extraction: result.extraction, alternative_matched: result.matched });
     setNotice('The order fields now use the other transcription. Review every item before saving.');
   }
   async function processSample() {
@@ -794,6 +803,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         <Text style={styles.hint}>Read this against what was actually said.</Text>
         {sample && !route.params?.callId ? <AppButton title={playingAudio === 'memo-full' ? 'Stop playback' : 'Listen to spoken parts'}
           icon="volume" variant="secondary" onPress={() => void playMemoAudio('memo-full')} /> : null}
+        {sample && !route.params?.callId ? <AppButton title={playingAudio === 'memo-original' ? 'Stop playback' : 'Play original recording'}
+          variant="secondary" onPress={() => void playMemoAudio('memo-original', null, true)} /> : null}
         <View style={styles.transcriptBox}><Text selectable style={styles.body}>{result.speech.transcript}</Text></View>
         <Text style={styles.hint}>Detected language: {result.speech.language_code ?? 'unknown'}. Compare every extracted value with this transcript.</Text>
         {result.alternative_speech && result.alternative_speech.transcript !== result.speech.transcript ? <>
@@ -854,6 +865,12 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           ? result.alternative_extraction.items[index] : null;
         const safeOtherName = otherHearing?.product_name && otherHearing.product_name.trim() !== line.search.trim() &&
           otherHearing.quantity === Number(line.quantity) && otherHearing.rate === Number(line.rate);
+        const safeOtherQuantity=otherHearing?.quantity !== null && otherHearing?.quantity !== undefined &&
+          otherHearing.quantity>0 && otherHearing.quantity!==Number(line.quantity) &&
+          (aliasKey(otherHearing.product_name)===aliasKey(line.spokenName) || Boolean(line.productId &&
+            result.alternative_matched?.lines[index]?.product_id===line.productId)) &&
+          (metricRatio(otherHearing.unit_name??'',selectedUnit?.unit_name??line.unitName)===1 ||
+            aliasKey(otherHearing.unit_name??'')===aliasKey(selectedUnit?.unit_name??line.unitName));
         const matches = matchingProducts(products, line.search);
         const backendSuggestions = line.suggestions.map((candidate) => products.find((entry) => entry.id === candidate.product_id))
           .filter((candidate): candidate is Product => Boolean(candidate));
@@ -880,6 +897,12 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
               search: otherHearing.product_name, productId: '', unitId: '', evidence: otherHearing.evidence,
               unitName: otherHearing.unit_name ?? line.unitName
             })} /></Row> : null}
+          {safeOtherQuantity && otherHearing?.quantity!==null && otherHearing?.quantity!==undefined ?
+            <Row><Text style={styles.warning}>Other transcription heard {otherHearing.quantity} {otherHearing.unit_name}.
+              Replay the audio before choosing.</Text>
+              <AppButton title={`Use ${otherHearing.quantity}`} variant="secondary" onPress={()=>updateLine(line.key,{
+                quantity:String(otherHearing.quantity),spokenQuantity:otherHearing.quantity,
+                reviewed:false})} /></Row>:null}
           {line.issues.filter((issue) => !((line.productId || line.oneOffApproved) && issue.startsWith('Choose a catalog product')) &&
             !((line.unitId || line.oneOffApproved) && issue.startsWith('Choose the catalog unit'))).map((issue) =>
             <Text key={issue} style={styles.warning}>Review: {issue}</Text>)}
@@ -989,9 +1012,11 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           {(sample && !route.params?.callId || hasCallAudio) ?
             <View style={styles.audioReview}>
               <Text style={styles.name}>Check this bill line against the recording</Text>
-              {sample && !route.params?.callId ? <AppButton
-                title={playingAudio === `memo-${line.key}` ? 'Stop playback' : line.audioClip ? 'Listen to this item' : 'Listen to order audio'}
+              {sample && !route.params?.callId && line.audioClip ? <AppButton
+                title={playingAudio === `memo-${line.key}` ? 'Stop playback' : 'Listen to this item'}
                 icon="volume" variant="secondary" onPress={() => void playMemoAudio(`memo-${line.key}`, line.audioClip)} /> : null}
+              {sample && !route.params?.callId && !line.audioClip ?
+                <Text style={styles.hint}>A short clip for this item is unavailable. Play the recording above to check it.</Text> : null}
               {hasCallAudio && line.audioClip ?
                 <AppButton title={playingAudio === String(line.key) ? 'Stop playback' : 'Listen to this item'} icon="volume" variant="secondary"
                   onPress={() => void playCallAudio(String(line.key), line.audioClip)} /> : null}

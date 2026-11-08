@@ -213,6 +213,16 @@ export function normalizeMarketExtraction(extraction: Extraction, transcript: st
     const cleanName = exactEvidence && /\s+(?:की|के|का)$/u.test(item.product_name)
       ? item.product_name.replace(/\s+(?:की|के|का)$/u, '').trim() : item.product_name;
     let adjusted = cleanName ? { ...item, product_name: cleanName } : item;
+    // A clear spoken fraction is stronger evidence than an LLM numeric slot.
+    // Only use the item's exact quote (or the full transcript for a single item)
+    // so a fraction in another line or a price cannot change this quantity.
+    const fractionText = exactEvidence ? item.evidence : extraction.items.length === 1 ? transcript : '';
+    const spokenFraction = /(?:^|[^\p{L}\p{M}])(ढाई|धाई|dhai|डेढ़|डेढ|dedh)\s*(?:किलो|किलोग्राम|kg|लीटर|लिटर|litre|liter|ltr|ग्राम|gram|gm|पैकेट|packet|पीस|piece|बोतल|bottle)(?=$|[^\p{L}\p{M}])/iu.exec(fractionText)?.[1];
+    const fractionQuantity = spokenFraction ? /^(?:ढाई|धाई|dhai)$/iu.test(spokenFraction) ? 2.5 : 1.5 : null;
+    if (fractionQuantity !== null && adjusted.quantity !== fractionQuantity && adjusted.quantity !== null) {
+      adjusted = { ...adjusted, quantity: fractionQuantity, ambiguous: true,
+        confidence: Math.min(adjusted.confidence, 0.79) };
+    }
     const quoted = exactEvidence && item.product_name &&
       normal(item.evidence).includes(normal(item.product_name)) ? explicitPriceQuote(item.evidence) : null;
     if (quoted && item.price_basis !== 'budget' &&
@@ -270,13 +280,20 @@ export async function recoverVoiceFieldsWithBackup(sample: AudioSample, keyterms
   const suspectPrimary = suspectWhisperResult(speech, extraction);
   const needsClarification = extraction.items.length === 0 || extraction.items.some((item) => item.ambiguous || item.confidence < 0.6 ||
     item.quantity === null || !item.product_name || !item.unit_name);
+  // "डेढ़" and "ढाई" are easily confused by ASR. Check only these rare
+  // fractional quantities with the backup, then let the supplier resolve any
+  // disagreement against the recording instead of silently changing a bill.
+  const needsFractionCheck=extraction.items.some((item)=>item.quantity===1.5 || item.quantity===2.5);
   if (speech.provider !== 'groq:whisper-large-v3-turbo' ||
     (!extraction.items.some((item) => item.rate === null && item.price_basis !== 'budget' && item.price_basis !== 'line_total') &&
-      !needsCatalogRecovery && !needsClarification && !sample.forceComparison && !suspectPrimary)) return unchanged;
+      !needsCatalogRecovery && !needsClarification && !needsFractionCheck && !sample.forceComparison && !suspectPrimary)) return unchanged;
   try {
     const alternateSpeech = await backup.transcribe(sample, keyterms);
     const alternate = normalizeMarketExtraction(await extract(alternateSpeech.transcript), alternateSpeech.transcript);
     const withAlternative = { ...unchanged, alternativeSpeech: alternateSpeech, alternativeExtraction: alternate };
+    if(needsFractionCheck && alternate.items.length===extraction.items.length &&
+      alternate.items.some((item,index)=>item.quantity!==null && extraction.items[index]?.quantity!==null &&
+        item.quantity!==extraction.items[index]!.quantity)) return withAlternative;
     const alternateMatched = matchExtraction(alternate, alternateSpeech.transcript, products, contacts);
     if (firstMatched.retailer_contact_id && firstMatched.retailer_contact_id !== alternateMatched.retailer_contact_id) return withAlternative;
     if (suspectPrimary && extraction.items.length === 0 && alternate.items.length > 0 &&
