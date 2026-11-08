@@ -5,16 +5,18 @@ import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, 
 import { randomUUID } from 'expo-crypto';
 import { File } from 'expo-file-system';
 import { ExpoSpeechRecognitionModule, useSpeechRecognitionEvent } from 'expo-speech-recognition';
-import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { RootStackParams } from '../../App';
 import { useAuth } from '../auth/AuthProvider';
 import { AppButton } from '../components/AppButton';
+import { AppIcon } from '../components/AppIcon';
 import { AppCard } from '../components/AppCard';
 import { AppField } from '../components/AppField';
 import { Screen } from '../components/Screen';
 import { counterApi, CounterApiError, type CounterCustomer, type CounterProduct,
   type CounterSale, type CounterSaleInput, type CounterTradeContact } from '../services/counterApi';
-import { betterCounterAlternative, parseCounterTranscript } from '../services/counterParser';
+import { betterCounterAlternative, counterNeedsCloudCheck, parseCounterTranscript,
+  selectCounterRecognition } from '../services/counterParser';
 import { calculateCounterAmounts } from '../services/counterMath';
 import { counterStore } from '../services/counterStore';
 import type { CounterDraftLine, HeldCounterBill, PendingCounterSale } from '../services/counterStoreTypes';
@@ -45,10 +47,13 @@ export function CounterScreen({navigation}:Props) {
   const webRecorder=useRef<MediaRecorder|null>(null);
   const webChunks=useRef<Blob[]>([]);
   const recordStarted=useRef(0);
-  const [recording,setRecording]=useState(false),[paused,setPaused]=useState(false);
+  const [recording,setRecording]=useState(false);
   const [fastRecording,setFastRecording]=useState(false),[liveText,setLiveText]=useState('');
+  const [micLevel,setMicLevel]=useState(0);
+  const micPulse=useRef(new Animated.Value(1)).current;
   const [cloudSuggestion,setCloudSuggestion]=useState<{text:string;ids:string[]}|null>(null);
   const fastActive=useRef(false),fastSegments=useRef<string[]>([]),fastPartial=useRef('');
+  const fastConfidence=useRef(-1);
   const fastAudioUri=useRef<string|null>(null);
   const billGeneration=useRef(0);
   const [recordedSeconds,setRecordedSeconds]=useState(0);
@@ -110,25 +115,39 @@ export function CounterScreen({navigation}:Props) {
     if(session) void counterApi.setMode(session.access_token,'counter').catch(()=>{});
   },[refresh,session]));
   useEffect(()=>{
-    if(!recording || paused) return;
+    if(!recording) return;
     const timer=setInterval(()=>setRecordedSeconds(Math.floor((Date.now()-recordStarted.current)/1000)),250);
     return()=>clearInterval(timer);
-  },[recording,paused]);
+  },[recording]);
   useEffect(()=>()=>{webRecorder.current?.stream.getTracks().forEach((track)=>track.stop());},[]);
   useEffect(()=>()=>{if(fastActive.current) ExpoSpeechRecognitionModule.abort();},[]);
+  useEffect(()=>{
+    if(!fastRecording && !recording) {micPulse.setValue(1);return;}
+    const loop=Animated.loop(Animated.sequence([
+      Animated.timing(micPulse,{toValue:1.035,duration:650,useNativeDriver:true}),
+      Animated.timing(micPulse,{toValue:1,duration:650,useNativeDriver:true})
+    ]));
+    loop.start();
+    return()=>loop.stop();
+  },[fastRecording,recording,micPulse]);
 
   useSpeechRecognitionEvent('result',(event)=>{
     if(!fastActive.current) return;
-    const value=event.results[0]?.transcript?.trim()??'';
+    const chosen=event.isFinal?selectCounterRecognition(event.results,catalog):event.results[0];
+    const value=chosen?.transcript?.trim()??'';
     if(!value) return;
     if(event.isFinal) {
       if(fastSegments.current.at(-1)!==value) fastSegments.current.push(value);
+      fastConfidence.current=chosen?.confidence??-1;
       fastPartial.current='';
     } else fastPartial.current=value;
     setLiveText([...fastSegments.current,fastPartial.current].filter(Boolean).join(', '));
   });
   useSpeechRecognitionEvent('audioend',(event)=>{
     if(fastActive.current) fastAudioUri.current=event.uri;
+  });
+  useSpeechRecognitionEvent('volumechange',(event)=>{
+    if(fastActive.current) setMicLevel(Math.max(0,Math.min(1,(event.value+1)/9)));
   });
   useSpeechRecognitionEvent('error',(event)=>{
     if(fastActive.current && !fastSegments.current.length && !fastPartial.current)
@@ -137,13 +156,18 @@ export function CounterScreen({navigation}:Props) {
   useSpeechRecognitionEvent('end',()=>{
     if(!fastActive.current) return;
     fastActive.current=false;setFastRecording(false);
+    setMicLevel(0);
     const value=[...fastSegments.current,fastPartial.current].filter(Boolean).join(', ').trim();
     setLiveText('');
     const uri=fastAudioUri.current;
     if(value) {
       const ids=addText(value);
-      setNotice('Fast draft ready. Check names, quantities and prices; AI is checking the recording.');
-      if(uri && session) void verifyFastDraft(uri,value,ids);
+      const needsCheck=counterNeedsCloudCheck(value,catalog,fastConfidence.current);
+      setNotice(needsCheck && uri && session ?
+        'Fast draft ready. Checking the unclear parts in the background.' :
+        'Fast draft ready. Check names, quantities and prices.');
+      if(uri && session && needsCheck) void verifyFastDraft(uri,value,ids);
+      else if(uri) try {const file=new File(uri);if(file.exists) file.delete();} catch { /* Cleanup. */ }
     } else if(uri && session) void transcribe({uri,name:'counter.wav',mimeType:'audio/wav'});
     else setError('No speech was recognized. Try long recording or type the items.');
   });
@@ -204,22 +228,22 @@ export function CounterScreen({navigation}:Props) {
   }
   async function startFastRecording() {
     if(!consent) {setError('Record only after everyone who may be heard agrees.');return;}
-    if(!ExpoSpeechRecognitionModule.isRecognitionAvailable() ||
-      !ExpoSpeechRecognitionModule.supportsRecording()) {
-      setError('Live recognition is unavailable on this device. Use long recording.');return;
+    if(!ExpoSpeechRecognitionModule.isRecognitionAvailable()) {
+      await startRecording();return;
     }
     try {
       const permission=await ExpoSpeechRecognitionModule.requestPermissionsAsync();
       if(!permission.granted) throw new Error('Allow microphone access to dictate a bill');
-      fastSegments.current=[];fastPartial.current='';fastAudioUri.current=null;
-      setLiveText('');setCloudSuggestion(null);setError(null);setNotice(null);
+      fastSegments.current=[];fastPartial.current='';fastAudioUri.current=null;fastConfidence.current=-1;
+      setLiveText('');setMicLevel(0);setCloudSuggestion(null);setError(null);setNotice(null);
       fastActive.current=true;setFastRecording(true);
-      ExpoSpeechRecognitionModule.start({lang:'hi-IN',interimResults:true,continuous:true,
-        contextualStrings:catalog.flatMap((product)=>[product.name,...product.aliases]).slice(0,100),
-        recordingOptions:{persist:true}});
+      ExpoSpeechRecognitionModule.start({lang:'hi-IN',interimResults:true,continuous:true,maxAlternatives:3,
+        contextualStrings:[...catalog.flatMap((product)=>[product.name,...product.aliases]),
+          'Goodrick tea','गुडरिक चाय'].slice(0,100),
+        recordingOptions:{persist:ExpoSpeechRecognitionModule.supportsRecording()},
+        volumeChangeEventOptions:{enabled:true,intervalMillis:180}});
     } catch(cause){fastActive.current=false;setFastRecording(false);setError(errorText(cause));}
   }
-  function stopFastRecording() {if(fastActive.current) ExpoSpeechRecognitionModule.stop();}
   function useCloudSuggestion() {
     if(!cloudSuggestion) return;
     const {text,ids}=cloudSuggestion;
@@ -261,7 +285,7 @@ export function CounterScreen({navigation}:Props) {
         await setAudioModeAsync({allowsRecording:true,playsInSilentMode:true});
         await recorder.prepareToRecordAsync();recorder.record();
       }
-      recordStarted.current=Date.now();setRecordedSeconds(0);setPaused(false);setRecording(true);
+      recordStarted.current=Date.now();setRecordedSeconds(0);setRecording(true);
     } catch(cause){setError(errorText(cause));}
   }
   async function stopRecording() {
@@ -270,14 +294,13 @@ export function CounterScreen({navigation}:Props) {
       else {await recorder.stop();if(!recorder.uri) throw new Error('Recording was not saved');
         void transcribe({uri:recorder.uri,name:'counter.m4a',mimeType:'audio/mp4'});}
     } catch(cause){setError(errorText(cause));}
-    finally {setRecording(false);setPaused(false);}
+    finally {setRecording(false);}
   }
-  function togglePause() {
-    if(!recording) return;
-    try {if(Platform.OS==='web') {if(paused) webRecorder.current?.resume();else webRecorder.current?.pause();}
-      else if(paused) recorder.record();else recorder.pause();
-      setPaused(!paused);
-    } catch(cause){setError(errorText(cause));}
+  function toggleVoice() {
+    if(fastRecording) ExpoSpeechRecognitionModule.stop();
+    else if(recording) void stopRecording();
+    else if(Platform.OS==='android') void startFastRecording();
+    else void startRecording();
   }
 
   async function holdBill() {
@@ -443,20 +466,32 @@ export function CounterScreen({navigation}:Props) {
       <Pressable accessibilityRole="checkbox" accessibilityState={{checked:consent}} onPress={()=>setConsent(!consent)}>
         <Text style={styles.consent}>{consent?'☑':'☐'} Everyone who may be heard agrees to recording and speech processing.</Text>
       </Pressable>
-      <Text style={styles.hint}>Android live recognition makes a quick draft; Whisper checks the saved audio afterward. Sarvam may be used when Whisper is uncertain.</Text>
-      {Platform.OS==='android'?<AppButton title={fastRecording?'Finish fast dictation':'Start fast dictation'} icon="mic"
-        disabled={recording} onPress={()=>void (fastRecording?stopFastRecording():startFastRecording())} />:null}
+      <Text style={styles.hint}>Speak each item with quantity and price. Check the editable draft before checkout.</Text>
+      <Animated.View style={{transform:[{scale:micPulse}]}}><Pressable accessibilityRole="button"
+        accessibilityLabel={fastRecording||recording?'Finish speaking':'Start speaking'}
+        accessibilityState={{disabled:transcribing}}
+        disabled={transcribing} onPress={toggleVoice}
+        style={({pressed})=>[styles.voiceButton,(fastRecording||recording)&&styles.voiceButtonActive,
+          (pressed||transcribing)&&styles.voiceButtonPressed]}>
+        <View style={styles.voiceIcon}><AppIcon name="mic" size={22} color={colors.surface} /></View>
+        <View style={styles.voiceCopy}><Text style={styles.voiceTitle}>
+          {fastRecording||recording?'Finish speaking':'Speak to make a bill'}</Text>
+          <Text style={styles.voiceSubtitle}>{fastRecording||recording?'Listening now · tap when done':
+            'One tap to start, one tap to finish'}</Text></View>
+      </Pressable></Animated.View>
+      {fastRecording?<View style={styles.micFeedback}>
+        <Text style={styles.hint}>Microphone {micLevel<0.12?'· speak a little closer':micLevel>0.85?
+          '· move slightly away':'· hearing you'}</Text>
+        <View style={styles.micTrack}><View style={[styles.micFill,
+          {width:`${Math.max(4,Math.round(micLevel*100))}%`}]} /></View>
+      </View>:null}
       {liveText?<View style={styles.item}><Text style={styles.itemTitle}>Live: {liveText}</Text>
         {livePreview?.lines.map((line,index)=><Text key={index} style={styles.hint}>
           {line.product_name} · {line.quantity_milli/1000} {line.unit_name==='pc'?'piece':line.unit_name} · {line.amount_paise===null?'Price missing':`₹${(line.amount_paise/100).toFixed(2)}`}
         </Text>)}</View>:null}
-      <Row><AppButton title={recording?'Stop and make draft':Platform.OS==='android'?'Long recording':'Start recording'} icon="mic"
-        disabled={fastRecording || transcribing}
-        onPress={()=>void (recording?stopRecording():startRecording())} />
-        {recording?<AppButton title={paused?'Resume':'Pause'} variant="secondary" onPress={togglePause} />:null}</Row>
-      {recording?<Text style={styles.hint}>{paused?'Paused':'Listening'} · {recordedSeconds}s</Text>:null}
+      {recording?<Text style={styles.hint}>Recording · {recordedSeconds}s</Text>:null}
       {transcribing?<Row><ActivityIndicator color={colors.primary} /><Text style={styles.hint}>
-        {Platform.OS==='android'?'Whisper is checking the draft…':'Transcribing speech…'}</Text></Row>:null}
+        {lines.length?'Checking uncertain words…':'Transcribing speech…'}</Text></Row>:null}
       {cloudSuggestion?<View style={styles.item}><Text style={styles.itemTitle}>Whisper heard something different:</Text>
         <Text style={styles.hint}>{cloudSuggestion.text}</Text>
         <Row><AppButton title="Use Whisper version" onPress={useCloudSuggestion} />
@@ -614,6 +649,14 @@ const styles=StyleSheet.create({
   statRow:{flexDirection:'row',flexWrap:'wrap',gap:spacing.md},stat:{flexGrow:1,flexBasis:260,gap:spacing.sm},
   statNumber:{fontSize:28,fontWeight:'800',color:colors.ink},total:{fontSize:29,fontWeight:'900',color:colors.primaryDark},
   card:{gap:spacing.md},heading:{fontSize:type.heading,fontWeight:'800',color:colors.ink},
+  voiceButton:{minHeight:78,borderRadius:radius.lg,backgroundColor:colors.primary,padding:spacing.lg,
+    flexDirection:'row',alignItems:'center',gap:spacing.md},
+  voiceButtonActive:{backgroundColor:colors.primaryDark},voiceButtonPressed:{opacity:0.75},
+  voiceIcon:{width:44,height:44,borderRadius:22,backgroundColor:'#FFFFFF33',alignItems:'center',justifyContent:'center'},
+  voiceCopy:{flex:1,gap:spacing.xs},voiceTitle:{fontSize:type.body+2,fontWeight:'900',color:colors.surface},
+  voiceSubtitle:{fontSize:type.caption,color:'#E6F8F0'},
+  micFeedback:{gap:spacing.xs},micTrack:{height:6,borderRadius:3,backgroundColor:colors.primarySoft,overflow:'hidden'},
+  micFill:{height:6,borderRadius:3,backgroundColor:colors.primary},
   rowBetween:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:spacing.sm},
   item:{borderWidth:1,borderColor:colors.border,borderRadius:radius.md,padding:spacing.md,gap:spacing.md,backgroundColor:'#FBFDFB'},
   itemTitle:{fontSize:type.body,fontWeight:'800',color:colors.ink},fields:{flexDirection:'row',flexWrap:'wrap',gap:spacing.md},

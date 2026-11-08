@@ -51,6 +51,13 @@ const hindiDigits: Record<string,string> = { '०':'0','१':'1','२':'2','३'
 const normalizeDigits = (value: string) => value.replace(/[०-९]/gu,(digit) => hindiDigits[digit] ?? digit);
 const key = (value: string) => value.normalize('NFKC').toLocaleLowerCase('en-IN')
   .replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ');
+const catalogKey=(value:string)=>key(value.replace(/चाय\s*पत्ती|चायपत्ती|चाय/gu,'tea'));
+function correctKnownTeaBrand(name:string) {
+  // The shopkeeper confirmed this recurrent Android mishearing. Only correct it
+  // in a tea phrase; an unrelated product called "gudri" stays untouched.
+  if (!/(?:\b(?:tea|chai)\b|चाय|टी)/iu.test(name)) return name;
+  return name.replace(/\b(?:gidik|gudri|gudrik)\b|(?:गिडिक|गुडरी|गुड्री|गुडरिक)/giu,'Goodrick');
+}
 const decimalMilli = (value: number) => Math.round(value*1000);
 
 function readNumber(tokens: string[], start: number): { value: number; end: number } | null {
@@ -159,9 +166,10 @@ export function parseCounterTranscript(transcript: string,catalog: CounterCatalo
     }
     const nameWords=(priceStart>=0?remainder.slice(0,priceStart):remainder)
       .filter((word)=>!filler.test(word) && !totalWord.test(word) && !perWord.test(word));
-    const spokenName=nameWords.join(' ').trim();
+    const spokenName=correctKnownTeaBrand(nameWords.join(' ').trim());
     if (!spokenName) {unparsed.push(evidence);continue;}
-    const named=catalog.filter((product)=>[product.name,...product.aliases].some((candidate)=>key(candidate)===key(spokenName)));
+    const named=catalog.filter((product)=>[product.name,...product.aliases]
+      .some((candidate)=>catalogKey(candidate)===catalogKey(spokenName)));
     const compatible=named.filter((product)=>conversion(spokenUnit,unit(product.unit_name)?.name??product.unit_name)!==null);
     const product=compatible.length===1?compatible[0]:null;
     const suffix=priceEnd>=0?remainder.slice(priceEnd):[];
@@ -208,4 +216,46 @@ export function betterCounterAlternative(first:string,alternative:string,catalog
   const checked=counterTranscriptQuality(alternative,catalog);
   return checked.lineCount>0 && checked.lineCount>=original.lineCount &&
     checked.complete>=original.complete && checked.unparsed<=original.unparsed;
+}
+
+export function selectCounterRecognition(
+  results:ReadonlyArray<{transcript:string;confidence:number}>,catalog:CounterCatalogItem[]
+) {
+  const first=results[0];
+  if(!first) return null;
+  const baseline=parseCounterTranscript(first.transcript,catalog);
+  const signature=(lines:ParsedCounterLine[])=>lines.map((line)=>
+    `${line.quantity_milli}:${line.unit_name}`).join('|');
+  const baselineSignature=signature(baseline.lines);
+  const complete=(lines:ParsedCounterLine[])=>lines.filter((line)=>line.amount_paise!==null &&
+    !line.basis_needs_review && !line.unit_needs_review).length;
+  const linked=(lines:ParsedCounterLine[])=>lines.filter((line)=>line.product_id!==null).length;
+  const directlyNamed=(text:string)=>catalog.filter((product)=>
+    key(text).includes(key(product.name))).length;
+  let best=first;
+  let bestParsed=baseline;
+  for(const candidate of results.slice(1)) {
+    const parsed=parseCounterTranscript(candidate.transcript,catalog);
+    if(parsed.lines.length!==baseline.lines.length || signature(parsed.lines)!==baselineSignature ||
+      parsed.unparsed.length>baseline.unparsed.length) continue;
+    const sameKnownPrices=parsed.lines.every((line,index)=>{
+      const original=baseline.lines[index]!;
+      return original.amount_paise===null || line.amount_paise===original.amount_paise;
+    });
+    if(!sameKnownPrices) continue;
+    // A catalog name or a recovered price can win; confidence alone cannot
+    // silently replace a complete first transcript with a different bill.
+    if(complete(parsed.lines)>complete(bestParsed.lines) ||
+      complete(parsed.lines)===complete(bestParsed.lines) && linked(parsed.lines)>linked(bestParsed.lines) ||
+      complete(parsed.lines)===complete(bestParsed.lines) && linked(parsed.lines)===linked(bestParsed.lines) &&
+        directlyNamed(candidate.transcript)>directlyNamed(best.transcript)) {
+      best=candidate;bestParsed=parsed;
+    }
+  }
+  return best;
+}
+
+export function counterNeedsCloudCheck(text:string,catalog:CounterCatalogItem[],confidence:number) {
+  const quality=counterTranscriptQuality(text,catalog);
+  return quality.needsReview || confidence>0 && confidence<0.55;
 }

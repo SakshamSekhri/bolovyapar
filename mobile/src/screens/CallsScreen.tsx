@@ -30,6 +30,9 @@ export function CallsScreen({ route, navigation }: Props) {
   const [calls, setCalls] = useState<Call[]>(route.params?.initialCall ? [route.params.initialCall] : []);
   const [selectedId, setSelectedId] = useState(route.params?.callId ?? '');
   const [setupChecked, setSetupChecked] = useState(false);
+  const [setupFailed, setSetupFailed] = useState(false);
+  const [connectionsLoading, setConnectionsLoading] = useState(true);
+  const [connectionsError, setConnectionsError] = useState<string | null>(null);
   const [configured, setConfigured] = useState(false);
   const [recordingConfigured, setRecordingConfigured] = useState(false);
   const [captionsConfigured, setCaptionsConfigured] = useState(false);
@@ -63,6 +66,9 @@ export function CallsScreen({ route, navigation }: Props) {
   const autoJoinStarted = useRef<string | null>(null);
   const restockPrompted = useRef<string | null>(null);
   const selected = calls.find((call) => call.id === selectedId);
+  const connectedTargets = supplier ? retailers : suppliers;
+  const visibleTargets = connectedTargets.filter((target) =>
+    target.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
   const outgoing = selected?.initiator_kind === account?.business?.kind;
   ringingRef.current = selected?.status === 'ringing';
 
@@ -78,27 +84,34 @@ export function CallsScreen({ route, navigation }: Props) {
     finally { refreshing.current = false; }
   }, [session]);
 
+  const loadSetup = useCallback(async () => {
+    if (!session || loadingSetup.current) return;
+    loadingSetup.current = true;
+    setConnectionsLoading(true);
+    try {
+      // Show the directory as soon as it arrives; a slow or failed status
+      // request must not hide already connected businesses.
+      const statusWork=callsApi.status(session.access_token).then((status)=>{
+        setConfigured(status.configured);
+        setRecordingConfigured(status.recording_configured);
+        setCaptionsConfigured(status.captions_configured);
+        setSetupFailed(false);
+      }).catch((cause)=>{setSetupFailed(true);setError(message(cause));})
+        .finally(()=>setSetupChecked(true));
+      const contactsWork=(supplier ? callsApi.retailers(session.access_token) :
+        callsApi.suppliers(session.access_token)).then((contacts)=>{
+        if(supplier) setRetailers((contacts as {retailers:{id:string;name:string}[]}).retailers);
+        else setSuppliers((contacts as {suppliers:{id:string;name:string}[]}).suppliers);
+        setConnectionsError(null);
+      }).catch((cause)=>setConnectionsError(message(cause)))
+        .finally(()=>setConnectionsLoading(false));
+      await Promise.all([statusWork,contactsWork]);
+    } finally { loadingSetup.current = false; }
+  }, [session, supplier]);
+
   useFocusEffect(useCallback(() => {
     if (!session) return;
     void refresh();
-    const loadSetup = async () => {
-      if (loadingSetup.current) return;
-      loadingSetup.current = true;
-      try {
-        const result = await callsApi.status(session.access_token);
-        setConfigured(result.configured); setRecordingConfigured(result.recording_configured);
-        setCaptionsConfigured(result.captions_configured);
-        setSetupChecked(true);
-        if (supplier) {
-          const connected = await callsApi.retailers(session.access_token);
-          setRetailers(connected.retailers);
-        } else {
-          const connected = await callsApi.suppliers(session.access_token);
-          setSuppliers(connected.suppliers);
-        }
-      } catch (cause) { setError(message(cause)); }
-      finally { loadingSetup.current = false; }
-    };
     void loadSetup();
     let lastPoll = Date.now();
     const callsTimer = setInterval(() => {
@@ -109,7 +122,7 @@ export function CallsScreen({ route, navigation }: Props) {
     }, 2000);
     const setupTimer = setInterval(() => { if (!liveRef.current) void loadSetup(); }, 30000);
     return () => { clearInterval(callsTimer); clearInterval(setupTimer); };
-  }, [session, supplier, refresh]));
+  }, [session, refresh, loadSetup]));
 
   useEffect(() => {
     if (!route.params?.callId) return;
@@ -412,20 +425,29 @@ export function CallsScreen({ route, navigation }: Props) {
   return <Screen>
     <SectionTitle>Business calls</SectionTitle>
     <Text style={styles.body}>Call a connected {supplier ? 'retailer' : 'supplier'}. Recording and captions need separate agreement from both speakers.</Text>
-    {!setupChecked ? <Text style={styles.body}>Checking calling setup…</Text> : !configured ?
+    {!setupChecked ? <Text style={styles.body}>Checking calling setup…</Text> : setupFailed ?
+      <AppCard><Text style={styles.warning}>Could not check calling setup.</Text>
+        <AppButton title="Retry" variant="secondary" onPress={()=>void loadSetup()} /></AppCard> : !configured ?
       <AppCard><Text style={styles.warning}>LiveKit calling is not configured yet. You can still use Voice to order or create a manual order.</Text></AppCard> : null}
     <Notice error={error} message={notice} />
 
     <AppCard style={styles.card}>
       <Text style={styles.heading}>Call a {supplier ? 'retailer' : 'supplier'}</Text>
       <AppField label={`Search connected ${supplier ? 'retailers' : 'suppliers'}`} value={search} onChangeText={setSearch} placeholder="Name" />
-      {(supplier ? retailers : suppliers).filter((target) => target.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()))
-        .map((target) => <View key={target.id} style={styles.row}>
+      {visibleTargets.map((target) => <View key={target.id} style={styles.row}>
           <Text style={styles.name}>{target.name}</Text>
            <AppButton title="Call" disabled={busy || !configured || Boolean(calls.find((call) => ['ringing','active'].includes(call.status)))}
             onPress={() => { setCallTarget(target); setCallConsent(false); setRecordingChoice(false); setCaptionsChoice(false); }} />
         </View>)}
-      {(supplier ? retailers : suppliers).length === 0 ? <Text style={styles.body}>Connect a {supplier ? 'retailer' : 'supplier'} first.</Text> : null}
+      {connectedTargets.length === 0 ?
+        <Text style={connectionsError ? styles.warning : styles.body}>
+          {connectionsLoading ? 'Loading connected businesses…' : connectionsError ?
+            `Could not load connections: ${connectionsError}` :
+            `No connected ${supplier ? 'retailers' : 'suppliers'} yet.`}
+        </Text> : null}
+      {connectedTargets.length>0 && visibleTargets.length===0 ? <AppButton title="No match · clear search"
+        variant="secondary" onPress={()=>setSearch('')} /> : null}
+      {connectionsError ? <AppButton title="Retry connections" variant="secondary" onPress={()=>void loadSetup()} /> : null}
     </AppCard>
 
     <Modal visible={Boolean(callTarget && callTarget.id !== selected?.id)} transparent animationType="fade"

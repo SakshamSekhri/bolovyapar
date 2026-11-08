@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { betterCounterAlternative, counterTranscriptQuality, parseCounterTranscript } from '../src/services/counterParser.ts';
+import { betterCounterAlternative, counterNeedsCloudCheck, counterTranscriptQuality,
+  parseCounterTranscript, selectCounterRecognition } from '../src/services/counterParser.ts';
 import { calculateCounterAmounts } from '../src/services/counterMath.ts';
 
 test('correctly heard Samsung order is complete after local parsing',()=>{
@@ -18,4 +19,35 @@ test('an alternative with all missing rates recovered can be offered for review'
   const native='2 किलो चना दाल, 1 लीटर सरसों तेल';
   const checked='2 किलो चना दाल 84 रुपये किलो, 1 लीटर सरसों तेल 160 रुपये लीटर';
   assert.equal(betterCounterAlternative(native,checked,[]),true);
+});
+
+test('confirmed Goodrick tea mishearing is corrected only in tea context',()=>{
+  const tea=parseCounterTranscript('दो पैकेट गुडरी चाय 80 रुपये पैकेट',[]).lines[0];
+  assert.equal(tea.product_name,'Goodrick चाय');
+  assert.equal(tea.amount_paise,8000);
+  assert.equal(parseCounterTranscript('दो पीस गुडरी 80 रुपये पीस',[]).lines[0].product_name,'गुडरी');
+  assert.equal(parseCounterTranscript('2 packet gidik tea 80 rupees packet',[]).lines[0].product_name,'Goodrick tea');
+  const catalog=[{id:'tea',name:'Goodrick tea',aliases:[],unit_name:'packet',price_paise:8000}];
+  assert.equal(parseCounterTranscript('दो पैकेट गुडरी चाय 80 रुपये पैकेट',catalog).lines[0].product_id,'tea');
+});
+
+test('native alternatives favor a catalog match without changing the quantity or rate',()=>{
+  const catalog=[{id:'tea',name:'Goodrick tea',aliases:[],unit_name:'packet',price_paise:8000}];
+  const results=[
+    {transcript:'2 packet gudri tea 80 rupees packet',confidence:0.8},
+    {transcript:'2 packet Goodrick tea 80 rupees packet',confidence:0.65}
+  ];
+  assert.equal(selectCounterRecognition(results,catalog)?.transcript,results[1].transcript);
+  assert.equal(selectCounterRecognition([results[0],
+    {transcript:'3 packet Goodrick tea 80 rupees packet',confidence:0.9}],catalog)?.transcript,
+    results[0].transcript);
+  assert.equal(selectCounterRecognition([results[0],
+    {transcript:'2 packet Goodrick tea 800 rupees packet',confidence:0.9}],catalog)?.transcript,
+    results[0].transcript);
+});
+
+test('Whisper checks uncertain drafts and leaves a complete fast draft alone',()=>{
+  assert.equal(counterNeedsCloudCheck('2 किलो चना दाल 84 रुपये किलो',[],0.8),false);
+  assert.equal(counterNeedsCloudCheck('2 किलो चना दाल',[],0.8),true);
+  assert.equal(counterNeedsCloudCheck('2 किलो चना दाल 84 रुपये किलो',[],0.4),true);
 });
