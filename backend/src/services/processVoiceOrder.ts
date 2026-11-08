@@ -66,12 +66,19 @@ export function itemPlaybackClips(items: { evidence: string; product_name?: stri
   });
 }
 
+export function selectSpeechRanges(client: PlaybackRange[], analyzed: PlaybackRange[], timed: PlaybackRange[]) {
+  const hasLongPause = (ranges: PlaybackRange[]) => ranges.some((range, index) =>
+    index > 0 && range.start_sec - ranges[index - 1]!.end_sec >= 1.2);
+  return [client, analyzed, timed].find(hasLongPause) ??
+    [timed, analyzed, client].find((ranges) => ranges.length > 1) ??
+    [analyzed, timed, client].find((ranges) => ranges.length > 0) ?? [];
+}
+
 export async function processVoiceOrder(supplierBusinessId: string, sample: AudioSample, retailerBusinessId?: string) {
   const startedAt = Date.now();
   if (!env.GROQ_API_KEY) throw new Error('Groq API key is not configured');
   if (!pool) throw new Error('Database is not configured');
-  const playbackRangesPromise = sample.playbackRanges?.length ? Promise.resolve(sample.playbackRanges)
-    : detectAudioPlaybackRanges(sample).catch(() => [] as PlaybackRange[]);
+  const playbackRangesPromise = detectAudioPlaybackRanges(sample).catch(() => [] as PlaybackRange[]);
   const client = await pool.connect();
   let products: CatalogProduct[]; let contacts: CatalogContact[]; let linkedContactId: string | null = null;
   try {
@@ -131,12 +138,12 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   const detectedRanges = await playbackRangesPromise;
   const timedWords = speech.words ?? firstSpeech.words;
   const wordRanges = speechPlaybackRanges(timedWords);
-  const speechRanges = wordRanges.length > detectedRanges.length ? wordRanges
-    : detectedRanges.length ? detectedRanges : wordRanges;
-  logger.info({ wordCount: timedWords?.length ?? 0, detectedRangeCount: detectedRanges.length,
+  const speechRanges = selectSpeechRanges(sample.playbackRanges ?? [], detectedRanges, wordRanges);
+  logger.info({ wordCount: timedWords?.length ?? 0, clientRangeCount: sample.playbackRanges?.length ?? 0,
+    detectedRangeCount: detectedRanges.length,
     playbackRangeCount: speechRanges.length, elapsedMs: Date.now() - startedAt }, 'Voice playback ranges ready');
-  const clips = itemPlaybackClips(extraction.items, timedWords, detectedRanges);
-  const alternativeClips = alternativeExtraction ? itemPlaybackClips(alternativeExtraction.items, timedWords, detectedRanges) : null;
+  const clips = itemPlaybackClips(extraction.items, timedWords, speechRanges);
+  const alternativeClips = alternativeExtraction ? itemPlaybackClips(alternativeExtraction.items, timedWords, speechRanges) : null;
   const publicSpeech = { ...speech };
   delete publicSpeech.words;
   const publicAlternative = alternativeSpeech ? { ...alternativeSpeech } : null;

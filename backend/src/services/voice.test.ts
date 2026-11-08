@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { matchExtraction, normalizeMarketExtraction, recoverVoiceFieldsWithBackup, suspectWhisperResult, transcribeWithFallback, whisperPrompt, type AudioSample, type Extraction, type SpeechProvider } from './voice.js';
-import { evidenceClip, itemPlaybackClips, speechPlaybackRanges } from './processVoiceOrder.js';
+import { evidenceClip, itemPlaybackClips, selectSpeechRanges, speechPlaybackRanges } from './processVoiceOrder.js';
 import { activeAudioRanges, detectAudioPlaybackRanges } from './audioPlaybackRanges.js';
 
 test('review clip follows exact spoken item evidence and avoids a different item', () => {
@@ -48,6 +48,25 @@ test('review playback skips a five-second pause and keeps item clips separate', 
   ], []);
   assert.ok(anchored[0] && anchored[0].end_sec < 2.6);
   assert.ok(anchored[1] && anchored[1].start_sec < 2.6);
+});
+
+test('review chooses an analyzed long pause when the phone meter produced one continuous range', () => {
+  const client = [{ start_sec: 0, end_sec: 8 }];
+  const analyzed = [{ start_sec: 0.2, end_sec: 1.7 }, { start_sec: 6.2, end_sec: 7.8 }];
+  assert.deepEqual(selectSpeechRanges(client, analyzed, client), analyzed);
+});
+
+test('review splits a pause even when steady background noise keeps the microphone level up', () => {
+  const pcm = Buffer.alloc(16000 * 8 * 2);
+  for (let frame = 0; frame < 16000 * 8; frame++) {
+    const at = frame / 16000;
+    const speaking = at >= 0.5 && at < 1.5 || at >= 6.5 && at < 7.5;
+    const amplitude = speaking ? 0.02 + 0.035 * (1 + Math.sin(at * 23)) / 2 : 0.02;
+    pcm.writeInt16LE(Math.round(32767 * amplitude * Math.sin(at * 2 * Math.PI * 400)), frame * 2);
+  }
+  const ranges = activeAudioRanges(pcm);
+  assert.equal(ranges.length, 2);
+  assert.ok(ranges[1]!.start_sec - ranges[0]!.end_sec > 4);
 });
 
 test('uploaded WAV audio yields review ranges without keeping the silent pause', async () => {

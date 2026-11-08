@@ -3,12 +3,16 @@ package com.bolovyapar.app
 import android.content.Intent
 import android.content.Context
 import android.media.AudioDeviceInfo
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.media.ToneGenerator
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
@@ -21,6 +25,26 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
   override fun getName() = "BoloOngoingCall"
   private val toneHandler = Handler(Looper.getMainLooper())
   private var ringback: ToneGenerator? = null
+  private var reviewPlayer: MediaPlayer? = null
+  private var reviewPromise: Promise? = null
+  private var reviewRanges: List<Pair<Int, Int>> = emptyList()
+  private var reviewRangeIndex = 0
+  private val reviewTick = object : Runnable {
+    override fun run() {
+      val player = reviewPlayer ?: return
+      try {
+        val range = reviewRanges.getOrNull(reviewRangeIndex)
+        if (range != null && player.currentPosition >= range.second) {
+          reviewRangeIndex++
+          val next = reviewRanges.getOrNull(reviewRangeIndex)
+          if (next == null) { finishReview(); return }
+          player.pause()
+          player.seekTo(next.first)
+        }
+        toneHandler.postDelayed(this, 80)
+      } catch (error: Exception) { finishReview(error) }
+    }
+  }
   private val ringbackTick = object : Runnable {
     override fun run() {
       ringback?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 1200)
@@ -35,8 +59,21 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
     ringback = null
   }
 
+  private fun finishReview(error: Exception? = null) {
+    toneHandler.removeCallbacks(reviewTick)
+    val player = reviewPlayer
+    reviewPlayer = null
+    try { player?.stop() } catch (_: Exception) { }
+    player?.release()
+    val pending = reviewPromise
+    reviewPromise = null
+    reviewRanges = emptyList()
+    if (error == null) pending?.resolve(null) else pending?.reject("REVIEW_AUDIO_FAILED", error)
+  }
+
   override fun invalidate() {
     releaseRingback()
+    finishReview()
     super.invalidate()
   }
 
@@ -109,6 +146,66 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
   fun prepareMediaPlayback(promise: Promise) {
     try { restoreMediaRoute(forceSpeaker = true); promise.resolve(null) }
     catch (error: Exception) { promise.reject("MEDIA_ROUTE_FAILED", error) }
+  }
+
+  @ReactMethod
+  fun playReviewAudio(uri: String, ranges: ReadableArray, promise: Promise) {
+    try {
+      finishReview()
+      restoreMediaRoute(forceSpeaker = true)
+      val segments = (0 until ranges.size()).map { index ->
+        val entry = ranges.getMap(index) ?: throw IllegalArgumentException("Missing playback range")
+        val start = entry.getDouble("start_sec")
+        val end = entry.getDouble("end_sec")
+        if (!start.isFinite() || !end.isFinite() || start < 0 || end <= start || end > 7200)
+          throw IllegalArgumentException("Invalid playback range")
+        Pair((start * 1000).toInt(), (end * 1000).toInt())
+      }
+      if (segments.zipWithNext().any { (first, second) -> second.first < first.second })
+        throw IllegalArgumentException("Playback ranges overlap")
+      val player = MediaPlayer()
+      reviewPlayer = player
+      reviewPromise = promise
+      player.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+      if (uri.startsWith("https://")) player.setDataSource(uri)
+      else player.setDataSource(context, Uri.parse(uri))
+      val speaker = manager().getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+        ?: throw IllegalStateException("Phone speaker is unavailable")
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && !player.setPreferredDevice(speaker))
+        throw IllegalStateException("Could not select the phone speaker")
+      reviewRanges = segments
+      reviewRangeIndex = 0
+      player.setOnPreparedListener {
+        try {
+          if (reviewPlayer !== player) return@setOnPreparedListener
+          if (segments.isNotEmpty()) player.seekTo(segments[0].first)
+          else player.start()
+          toneHandler.post(reviewTick)
+        } catch (error: Exception) { finishReview(error) }
+      }
+      player.setOnSeekCompleteListener { if (reviewPlayer === player && !player.isPlaying) player.start() }
+      player.setOnCompletionListener { finishReview() }
+      player.setOnErrorListener { _, _, _ ->
+        finishReview(IllegalStateException("Could not play review audio")); true
+      }
+      player.prepareAsync()
+    } catch (error: Exception) {
+      if (reviewPromise === promise) finishReview(error)
+      else promise.reject("REVIEW_AUDIO_FAILED", error)
+    }
+  }
+
+  @ReactMethod
+  fun stopReviewAudio(promise: Promise) {
+    finishReview()
+    promise.resolve(null)
+  }
+
+  @ReactMethod
+  fun getReviewAudioRoute(promise: Promise) {
+    promise.resolve(route(reviewPlayer?.routedDevice))
   }
 
   @ReactMethod

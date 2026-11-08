@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RecordingPresets, createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
-import { prepareMediaPlayback } from '../services/mediaPlayback';
+import { playReviewAudio, prepareMediaPlayback, stopReviewAudio } from '../services/mediaPlayback';
 import { meterSpeechRanges, type MeterSample, type SpeechRange } from '../services/meterSpeechRanges';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
@@ -22,6 +22,7 @@ import { colors, radius, spacing, type } from '../theme/tokens';
 import { Choice, Notice, Row, SectionTitle, decimal, displayQuantity, displayUnit, parseDecimal, rupees } from './CommerceCommon';
 
 type Props = NativeStackScreenProps<RootStackParams, 'VoiceOrder'>;
+type NativeReviewPlayer = { kind: 'native-review'; key: string };
 type Sample = { uri: string; name: string; mimeType: string; file?: globalThis.File; durationSeconds?: number;
   playbackRanges?: SpeechRange[] };
 type Line = { key: number; search: string; productId: string; unitId: string; quantity: string; rate: string; discount: string;
@@ -169,7 +170,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const pendingCreateInputKey = useRef<string | null>(null);
   const savedInputKey = useRef<string | null>(null);
   const savingRef = useRef(false);
-  const audioPlayer = useRef<ReturnType<typeof createAudioPlayer> | HTMLAudioElement | null>(null);
+  const processingRef = useRef(false);
+  const audioPlayer = useRef<ReturnType<typeof createAudioPlayer> | HTMLAudioElement | NativeReviewPlayer | null>(null);
   const [playingAudio, setPlayingAudio] = useState<string | null>(null);
   const [callAudioUntil, setCallAudioUntil] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
@@ -270,8 +272,19 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     const player = audioPlayer.current;
     audioPlayer.current = null;
     if (Platform.OS === 'web' && player) { const webPlayer = player as HTMLAudioElement; webPlayer.pause(); webPlayer.src = ''; }
+    else if (player && 'kind' in player && player.kind === 'native-review') void stopReviewAudio().catch(() => undefined);
     else if (player) { const nativePlayer = player as ReturnType<typeof createAudioPlayer>; nativePlayer.pause(); nativePlayer.release(); }
     setPlayingAudio(null);
+  }
+
+  function startNativePlayback(key: string, uri: string, ranges: { start_sec: number; end_sec: number }[]) {
+    const marker: NativeReviewPlayer = { kind: 'native-review', key };
+    audioPlayer.current = marker;
+    void playReviewAudio(uri, ranges).then(() => {
+      if (audioPlayer.current === marker) { audioPlayer.current = null; setPlayingAudio(null); }
+    }).catch((cause: unknown) => {
+      if (audioPlayer.current === marker) { audioPlayer.current = null; setPlayingAudio(null); setError(message(cause)); }
+    });
   }
 
   async function playCallAudio(key: string, clip?: { start_sec: number; end_sec: number } | null) {
@@ -281,7 +294,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     try {
       const { url } = await callsApi.audioUrl(session.access_token, route.params.callId);
       setPlayingAudio(key);
-      if (Platform.OS === 'web') {
+      if (Platform.OS === 'android') {
+        startNativePlayback(key, url, clip ? [clip] : []);
+      } else if (Platform.OS === 'web') {
         const player = new Audio(url);
         audioPlayer.current = player;
         player.onloadedmetadata = () => { if (clip) player.currentTime = clip.start_sec; };
@@ -330,7 +345,9 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     let position = 0;
     try {
       setPlayingAudio(key);
-      if (Platform.OS === 'web') {
+      if (Platform.OS === 'android') {
+        startNativePlayback(key, sample.uri, playable);
+      } else if (Platform.OS === 'web') {
         const player = new Audio(preparedWebAudioUrl.current ?? sample.uri);
         audioPlayer.current = player;
         player.onloadedmetadata = () => { if (playable.length) player.currentTime = playable[0]!.start_sec; };
@@ -497,7 +514,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const file = Platform.OS === 'web' ? new globalThis.File([await (await fetch(uri)).blob()], name, { type: mimeType }) : undefined;
       finishedSample = { uri, name, mimeType, file, durationSeconds,
         playbackRanges: meterSpeechRanges(meterSamples.current, durationSeconds) };
-      await setAudioModeAsync({ allowsRecording: false });
+      void setAudioModeAsync({ allowsRecording: false }).catch(() => undefined);
       }
       setSample(finishedSample);
       setResult(null); setQuote(null);
@@ -659,6 +676,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   async function processSample(providedSample?: Sample) {
     const selectedSample = providedSample ?? sample;
     if (!session || !selectedSample || !consent) { setError('Select audio and confirm consent from every recorded speaker'); return; }
+    if (processingRef.current) return;
+    processingRef.current = true;
     setBusy(true); setError(null); setNotice(null); setQuote(null);
     try {
       const uploaded = Platform.OS === 'web' && selectedSample.file ? await prepareVoiceAudio(selectedSample.file) : selectedSample.file;
@@ -671,7 +690,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const parsed = await commerceApi.processVoice(session.access_token, preparedSample);
       applyVoiceResult(parsed);
     } catch (cause) { setError(message(cause)); }
-    finally { setBusy(false); }
+    finally { processingRef.current = false; setBusy(false); }
   }
 
   const orderInput = useCallback((): OrderInput => {
@@ -784,8 +803,11 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       <View style={styles.recordPanel}><View style={styles.recordIcon}><AppIcon name="mic" size={26} color={colors.primary} /></View>
         <View style={styles.recordCopy}><Text style={styles.name}>{recording ? paused ? 'Recording paused' : 'Listening to your order' : 'Ready to record'}</Text>
           <Text style={styles.hint}>Up to 2 minutes · pause and continue as needed</Text></View></View>
+      <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: consent }} onPress={() => setConsent((value) => !value)} style={styles.consent}>
+        <Text style={styles.body}>{consent ? '☑' : '☐'} I have consent from everyone recorded to process this audio for an order. Whisper checks it first. If a word, quantity or price is unclear, the app may check it with Sarvam. Temporary audio stays on this device for review until you confirm or discard it.</Text>
+      </Pressable>
       <Row>
-        {!recording ? <AppButton title="Record voice" icon="mic" onPress={() => void startRecording()} disabled={busy} /> : <>
+        {!recording ? <AppButton title="Record voice" icon="mic" onPress={() => void startRecording()} disabled={busy || !consent} /> : <>
           <AppButton title={paused ? 'Continue recording' : 'Pause recording'} icon={paused ? 'mic' : 'clock'}
             onPress={() => paused ? continueRecording() : pauseRecording()} disabled={busy} />
           <AppButton title="Finish recording" variant="secondary" onPress={() => void stopRecording()} disabled={busy || finishingRecording} />
@@ -806,11 +828,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       {sample ? <AppButton title="Discard selected audio" variant="secondary" onPress={() => {
         stopCallPlayback(); releaseTemporaryRecording(); setSample(null); setResult(null); setLines([]);
       }} /> : null}
-      <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: consent }} onPress={() => setConsent((value) => !value)} style={styles.consent}>
-        <Text style={styles.body}>{consent ? '☑' : '☐'} I have consent from everyone recorded to process this audio for an order. Whisper checks it first. If a word, quantity or price is unclear, the app may check it with Sarvam. Temporary audio stays on this device for review until you confirm or discard it.</Text>
-      </Pressable>
       <AppButton title={busy ? 'Processing…' : finishingRecording ? 'Preparing recording…' : 'Transcribe and extract'}
-        icon="spark" onPress={() => void processSample()} disabled={!sample || !consent || busy || loading || recording || finishingRecording} />
+        icon="spark" onPress={() => void processSample()} disabled={!sample || !consent || busy || recording || finishingRecording} />
       {consent ? <Text style={styles.hint}>With consent checked, Finish recording starts transcription automatically.</Text> : null}
       <Text style={styles.hint}>Clear orders return after the first pass. Uncertain details may take longer for a second check.</Text>
       {busy ? <ActivityIndicator color={colors.primary} /> : null}

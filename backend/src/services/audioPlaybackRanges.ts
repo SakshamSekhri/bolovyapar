@@ -38,7 +38,41 @@ export function activeAudioRanges(pcm: Buffer, sampleRate = 16000): PlaybackRang
       start = -1;
     }
   }
-  return ranges.map((range) => ({ start_sec: Math.round(range.start_sec * 10) / 10,
+  const reference = sorted[Math.floor(sorted.length * 0.9)] ?? 0;
+  const blockFrames = 20; // 400 ms at the 20 ms frame size.
+  const quietBlocks: boolean[] = [];
+  for (let offset = 0; offset + blockFrames <= levels.length; offset += blockFrames) {
+    const block = levels.slice(offset, offset + blockFrames);
+    const mean = block.reduce((sum, value) => sum + value, 0) / block.length;
+    const db = block.map((value) => 20 * Math.log10(value + 0.00001));
+    const meanDb = db.reduce((sum, value) => sum + value, 0) / db.length;
+    const variation = Math.sqrt(db.reduce((sum, value) => sum + (value - meanDb) ** 2, 0) / db.length);
+    quietBlocks.push(mean < reference * 0.55 || variation < 2.4 && mean < reference * 0.85);
+  }
+  if (!ranges.length && quietBlocks.includes(true) && quietBlocks.includes(false))
+    ranges.push({ start_sec: 0, end_sec: levels.length * 0.02 });
+  const longGaps: PlaybackRange[] = [];
+  let quietStart = -1;
+  for (let index = 0; index <= quietBlocks.length; index++) {
+    if (quietBlocks[index] && quietStart < 0) quietStart = index;
+    if ((!quietBlocks[index] || index === quietBlocks.length) && quietStart >= 0) {
+      if (index - quietStart >= 4) longGaps.push({ start_sec: quietStart * 0.4, end_sec: index * 0.4 });
+      quietStart = -1;
+    }
+  }
+  const split = ranges.flatMap((range) => {
+    const parts: PlaybackRange[] = [];
+    let start = range.start_sec;
+    for (const gap of longGaps) {
+      if (gap.end_sec <= start || gap.start_sec >= range.end_sec) continue;
+      const before = Math.min(range.end_sec, gap.start_sec + 0.15);
+      if (before - start >= 0.3) parts.push({ start_sec: start, end_sec: before });
+      start = Math.max(start, gap.end_sec - 0.15);
+    }
+    if (range.end_sec - start >= 0.3) parts.push({ start_sec: start, end_sec: range.end_sec });
+    return parts;
+  });
+  return split.map((range) => ({ start_sec: Math.round(range.start_sec * 10) / 10,
     end_sec: Math.round(range.end_sec * 10) / 10 }));
 }
 
