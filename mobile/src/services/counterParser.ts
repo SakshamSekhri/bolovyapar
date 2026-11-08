@@ -10,7 +10,7 @@ const small: Record<string, number> = {
   eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, twenty: 20, thirty: 30,
   forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
   ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, cheh: 6, saat: 7,
-  aath: 8, nau: 9, dus: 10, sau: 100,
+  aath: 8, nau: 9, dus: 10, pachas: 50, sau: 100,
   एक: 1, दो: 2, तीन: 3, चार: 4, पांच: 5, पाँच: 5, छह: 6, सात: 7, आठ: 8,
   नौ: 9, दस: 10, बीस: 20, तीस: 30, चालीस: 40, पचास: 50, साठ: 60,
   सत्तर: 70, अस्सी: 80, नब्बे: 90, सौ: 100,
@@ -42,8 +42,8 @@ const unitMap: Record<string, { name: string; factor: number }> = {
   pav: { name:'kg',factor:0.25 }, pao: { name:'kg',factor:0.25 }, पाव: { name:'kg',factor:0.25 },
   paun: { name:'kg',factor:0.75 }, पौन: { name:'kg',factor:0.75 }
 };
-const currency = /^(?:₹|rs\.?|inr|rupees?|rupaye|rupiya|rupay|रुपये|रुपए|रुपया|रुपयेका|रु\.?|रूपये)$/iu;
-const filler = /^(?:का|की|के|है|hai|is|the|at|for)$/iu;
+const currency = /^(?:₹|rs\.?|inr|rupees?|ruppees?|rupaye|rupiya|rupay|रुपये|रुपए|रुपया|रुपयेका|रु\.?|रूपये)$/iu;
+const filler = /^(?:का|की|के|ka|ki|ke|है|hai|is|the|at|for)$/iu;
 const perWord = /^(?:per|each|प्रति|हरेक)$/iu;
 const totalWord = /^(?:total|कुल|सबके|सभी|पूरे)$/iu;
 const hindiDigits: Record<string,string> = { '०':'0','१':'1','२':'2','३':'3','४':'4','५':'5',
