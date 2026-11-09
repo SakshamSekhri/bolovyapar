@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { betterCounterAlternative, counterNeedsCloudCheck, counterTranscriptQuality,
+import { betterCounterAlternative, counterNeedsCloudCheck, counterPriceConflicts, counterTranscriptQuality,
   parseCounterTranscript, selectCounterRecognition } from '../src/services/counterParser.ts';
 import { calculateCounterAmounts } from '../src/services/counterMath.ts';
 
@@ -48,6 +48,14 @@ test('native alternatives favor a catalog match without changing the quantity or
   assert.equal(selectCounterRecognition([results[0],
     {transcript:'2 packet Goodrick tea 800 rupees packet',confidence:0.9}],catalog)?.transcript,
     results[0].transcript);
+});
+
+test('different Android price candidates require a visible choice without changing the item',()=>{
+  const primary='2 किलो तारामीरा 15 रुपये किलो';
+  const variants=['2 किलो तारामीरा 125 रुपये किलो',
+    '3 किलो तारामीरा 125 रुपये किलो','2 किलो मैदा 125 रुपये किलो'];
+  const conflicts=counterPriceConflicts(primary,variants,[]);
+  assert.deepEqual([...conflicts.entries()],[[0,[1500,12500]]]);
 });
 
 test('Whisper checks uncertain drafts and leaves a complete fast draft alone',()=>{

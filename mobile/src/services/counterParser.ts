@@ -10,9 +10,11 @@ const small: Record<string, number> = {
   eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, twenty: 20, thirty: 30,
   forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90,
   ek: 1, do: 2, teen: 3, char: 4, chaar: 4, paanch: 5, cheh: 6, saat: 7,
-  aath: 8, nau: 9, dus: 10, pachas: 50, sau: 100,
+  aath: 8, nau: 9, dus: 10, pandrah: 15, pachis: 25, pachchees: 25,
+  pachpan: 55, pachas: 50, sau: 100,
   एक: 1, दो: 2, तीन: 3, चार: 4, पांच: 5, पाँच: 5, छह: 6, सात: 7, आठ: 8,
-  नौ: 9, दस: 10, बीस: 20, तीस: 30, चालीस: 40, पचास: 50, साठ: 60,
+  नौ: 9, दस: 10, पंद्रह: 15, पन्द्रह: 15, पच्चीस: 25, पचपन: 55,
+  बीस: 20, तीस: 30, चालीस: 40, पचास: 50, साठ: 60,
   सत्तर: 70, अस्सी: 80, नब्बे: 90, सौ: 100,
   डेढ़: 1.5, ढाई: 2.5, आधा: 0.5, सवा: 1.25, पौने: 0.75,
   half: 0.5, dedh: 1.5, dhai: 2.5, sawa: 1.25, paune: 0.75
@@ -116,16 +118,48 @@ function conversion(from: string,to: string) {
   if (from==='kg' && to==='g' || from==='L' && to==='ml') return 1000;
   return null;
 }
+function priceOnlyPart(part:string) {
+  const tokens=part.replace(/₹/gu,' ₹ ').trim().split(/\s+/u).filter(Boolean);
+  let start=currency.test(tokens[0]??'')?1:0;
+  const amount=readNumber(tokens,start);
+  if(!amount || amount.value<0) return false;
+  start=amount.end;
+  if(currency.test(tokens[start]??'')) start++;
+  if(perWord.test(tokens[start]??'')) start++;
+  if(unit(tokens[start]??'')) start++;
+  if(totalWord.test(tokens[start]??'')) start++;
+  return start===tokens.length;
+}
+function unfinishedItemPart(part:string) {
+  const tokens=part.trim().split(/\s+/u).filter(Boolean);
+  let start=-1;
+  for(let index=0;index<tokens.length;index++) {
+    const quantity=readNumber(tokens,index);
+    if(!quantity || quantity.value<=0 || !unit(tokens[quantity.end]??'')) continue;
+    start=quantity.end+1;
+    index=quantity.end;
+  }
+  if(start<0) return false;
+  const name=tokens.slice(start);
+  return name.length>0 && name.every((word)=>!currency.test(word) && !readNumber([word],0));
+}
 function segments(transcript: string) {
   // Android may render spoken "साढ़े नौ किलो" as a clock time. Convert only
   // when a physical quantity unit follows; a bare time stays ambiguous.
-  const quantityText=normalizeDigits(transcript).replace(/(?<!\d)(\d{1,2}):30(?=\s+(?:kg|kilo|kilos|kilogram|gram|gm|g|litre|liter|ltr|l|ml|किलो|किल्लो|किलोग्राम|ग्राम|लीटर|लिटर|मिलीलीटर)(?:\s|[,;।]|$))/giu,
+  const clockUnits=Object.keys(unitMap).map((value)=>value.replace(/[.*+?^${}()|[\]\\]/gu,'\\$&')).join('|');
+  const clockQuantity=new RegExp(`(?<!\\d)(\\d{1,2}):30(?=\\s+(?:${clockUnits})(?:\\s|[,;।]|$))`,'giu');
+  const quantityText=normalizeDigits(transcript).replace(clockQuantity,
     (_, whole:string) => `${whole}.5`);
   const raw=quantityText.replace(/₹/g,' ₹ ').replace(/\b(?:aur|and)\b|और/giu,',')
-    .split(/[,;।\n]+/u).map((part)=>part.trim()).filter(Boolean);
+    .split(/[,;।\n]+/u).map((part)=>part.trim()).filter(Boolean).map((part)=>{
+      const clock=part.match(/^(\d{1,2}):30(?=\s+\p{L})/u);
+      if(!clock || /^\d{1,2}:30\s+(?:बजे|baje|o'clock)\b/iu.test(part) ||
+        !/\b\d+(?:\.\d+)?\b|₹|रुपये|रुपए|rupaye|rupees/iu.test(part.slice(clock[0].length))) return part;
+      return `${clock[1]}.5${part.slice(clock[0].length)}`;
+    });
   const joined:string[]=[];
   for(const part of raw) {
-    if(joined.length && part.startsWith('₹') && !priceFirst(part.split(/\s+/u)))
+    if(joined.length && priceOnlyPart(part) && unfinishedItemPart(joined[joined.length-1]!))
       joined[joined.length-1]+=` ${part}`;
     else joined.push(part);
   }
@@ -166,6 +200,7 @@ export function parseCounterTranscript(transcript: string,catalog: CounterCatalo
   const lines: ParsedCounterLine[]=[];
   const unparsed: string[]=[];
   for(const evidence of segments(transcript)) {
+    if(priceOnlyPart(evidence)) {unparsed.push(evidence);continue;}
     const tokens=evidence.split(/\s+/).filter(Boolean);
     const firstPrice=priceFirst(tokens);
     let quantity=firstPrice?.quantity??readNumber(tokens,0);
@@ -209,10 +244,13 @@ export function parseCounterTranscript(transcript: string,catalog: CounterCatalo
     const suffix=priceEnd>=0?remainder.slice(priceEnd):[];
     const explicitTotal=suffix.some((word)=>totalWord.test(word)) ||
       remainder.slice(0,priceStart>=0?priceStart:0).some((word)=>totalWord.test(word));
+    const rateUnit=suffix.map((word)=>unit(word)?.name).find((name)=>name!==undefined);
+    // Android sometimes drops a quantity unit but keeps "per kilo" or "per litre".
+    // Use that explicit rate unit for an otherwise unitless quantity.
+    if(!possibleUnit && rateUnit && !firstPrice) spokenUnit=rateUnit;
     const explicitPer=suffix.some((word)=>perWord.test(word)) ||
       suffix.some((word)=>unit(word)?.name===spokenUnit) ||
       priceStart>0 && /^(?:at|@)$/iu.test(remainder[priceStart-1]??'');
-    const rateUnit=suffix.map((word)=>unit(word)?.name).find((name)=>name!==undefined);
     const unitMismatch=Boolean(rateUnit && conversion(rateUnit,spokenUnit)===null);
     const outputUnit=product?.unit_name ?? (!unitMismatch && rateUnit ? rateUnit : spokenUnit);
     const normalizedOutputUnit=unit(outputUnit)?.name??outputUnit;
@@ -251,6 +289,27 @@ export function betterCounterAlternative(first:string,alternative:string,catalog
   const checked=counterTranscriptQuality(alternative,catalog);
   return checked.lineCount>0 && checked.lineCount>=original.lineCount &&
     checked.complete>=original.complete && checked.unparsed<=original.unparsed;
+}
+
+export function counterPriceConflicts(primary:string,alternatives:ReadonlyArray<string>,
+  catalog:CounterCatalogItem[]) {
+  const original=parseCounterTranscript(primary,catalog);
+  const conflicts=new Map<number,number[]>();
+  for(const alternative of alternatives) {
+    const other=parseCounterTranscript(alternative,catalog);
+    if(other.lines.length!==original.lines.length || other.unparsed.length>original.unparsed.length) continue;
+    other.lines.forEach((line,index)=>{
+      const first=original.lines[index]!;
+      if(line.product_name!==first.product_name || line.unit_name!==first.unit_name ||
+        line.quantity_milli!==first.quantity_milli || line.price_basis!==first.price_basis ||
+        line.amount_paise===null || first.amount_paise===null ||
+        line.amount_paise===first.amount_paise) return;
+      const amounts=conflicts.get(index)??[first.amount_paise];
+      if(!amounts.includes(line.amount_paise)) amounts.push(line.amount_paise);
+      conflicts.set(index,amounts);
+    });
+  }
+  return conflicts;
 }
 
 export function selectCounterRecognition(

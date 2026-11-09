@@ -15,7 +15,7 @@ import { AppField } from '../components/AppField';
 import { Screen } from '../components/Screen';
 import { counterApi, CounterApiError, type CounterCustomer, type CounterProduct,
   type CounterSale, type CounterSaleInput, type CounterTradeContact } from '../services/counterApi';
-import { betterCounterAlternative, counterNeedsCloudCheck, parseCounterTranscript,
+import { betterCounterAlternative, counterNeedsCloudCheck, counterPriceConflicts, parseCounterTranscript,
   selectCounterRecognition } from '../services/counterParser';
 import { calculateCounterAmounts } from '../services/counterMath';
 import { counterStore } from '../services/counterStore';
@@ -70,6 +70,8 @@ export function CounterScreen({navigation}:Props) {
   const micPulse=useRef(new Animated.Value(1)).current;
   const [cloudSuggestion,setCloudSuggestion]=useState<{text:string;ids:string[]}|null>(null);
   const fastActive=useRef(false),fastSegments=useRef<string[]>([]),fastPartial=useRef('');
+  const fastAlternatives=useRef<string[][]>([]);
+  const [priceConflicts,setPriceConflicts]=useState<Record<string,number[]>>({});
   const fastConfidence=useRef(-1);
   const fastAudioUri=useRef<string|null>(null);
   const billGeneration=useRef(0);
@@ -155,7 +157,10 @@ export function CounterScreen({navigation}:Props) {
     const value=chosen?.transcript?.trim()??'';
     if(!value) return;
     if(event.isFinal) {
-      if(fastSegments.current.at(-1)!==value) fastSegments.current.push(value);
+      if(fastSegments.current.at(-1)!==value) {
+        fastSegments.current.push(value);
+        fastAlternatives.current.push(event.results.map((result)=>result.transcript.trim()).filter(Boolean));
+      }
       fastConfidence.current=chosen?.confidence??-1;
       fastPartial.current='';
     } else fastPartial.current=value;
@@ -176,6 +181,14 @@ export function CounterScreen({navigation}:Props) {
     const uri=fastAudioUri.current;
     if(value) {
       const ids=addText(value);
+      const variations=fastAlternatives.current.flatMap((choices,index)=>choices.slice(1).map((choice)=>
+        fastSegments.current.map((part,at)=>at===index?choice:part).join(', ')));
+      const conflicts=counterPriceConflicts(value,variations,catalog);
+      if(conflicts.size) {
+        const byId:Record<string,number[]>={};
+        conflicts.forEach((amounts,index)=>{if(ids[index]) byId[ids[index]!]=amounts;});
+        setPriceConflicts(byId);
+      }
       const needsCheck=counterNeedsCloudCheck(value,catalog,fastConfidence.current);
       setNotice(needsCheck && uri && session ?
         'Fast draft ready. Checking the unclear parts in the background.' :
@@ -192,7 +205,7 @@ export function CounterScreen({navigation}:Props) {
   const lowStock=catalog.filter((product)=>product.stock_quantity_milli!==null &&
     product.reorder_point_milli!==null && product.stock_quantity_milli<=product.reorder_point_milli);
   const ready=lines.length>0 && lines.every((line,index)=>line.name.trim() && line.unit.trim() &&
-    totals[index]!==null && !line.basisNeedsReview && !line.unitNeedsReview) &&
+    totals[index]!==null && !line.basisNeedsReview && !line.unitNeedsReview && !priceConflicts[line.id]) &&
     (paymentMethod==='cash' || (isSupplier?Boolean(retailerContactId):Boolean(customerId)));
   useEffect(()=>{if(!lines.length)checkoutInProgress.current=false;},[lines.length]);
 
@@ -249,7 +262,7 @@ export function CounterScreen({navigation}:Props) {
     try {
       const permission=await ExpoSpeechRecognitionModule.requestPermissionsAsync();
       if(!permission.granted) throw new Error('Allow microphone access to dictate a bill');
-      fastSegments.current=[];fastPartial.current='';fastAudioUri.current=null;fastConfidence.current=-1;
+      fastSegments.current=[];fastAlternatives.current=[];fastPartial.current='';fastAudioUri.current=null;fastConfidence.current=-1;
       setLiveText('');setCloudSuggestion(null);setError(null);setNotice(null);
       fastActive.current=true;setFastRecording(true);
       ExpoSpeechRecognitionModule.start({lang:'hi-IN',interimResults:true,continuous:true,maxAlternatives:3,
@@ -551,10 +564,21 @@ export function CounterScreen({navigation}:Props) {
             <View style={styles.field}><AppField label="Unit" value={line.unit==='pc'?'piece':line.unit}
               onChangeText={(value)=>editLine(line.id,{unit:normalized(value)==='piece'?'pc':value,productId:null})} /></View>
             <View style={styles.field}><AppField label={line.priceBasis==='per_unit'?'Price per unit ₹':'Line total ₹'}
-              value={line.amount} keyboardType="decimal-pad" onChangeText={(value)=>editLine(line.id,
-                {amount:value,unitNeedsReview:false})} /></View>
+              value={line.amount} keyboardType="decimal-pad" onChangeText={(value)=>{
+                editLine(line.id,{amount:value,unitNeedsReview:false});
+                setPriceConflicts((current)=>{if(!current[line.id]) return current;
+                  const next={...current};delete next[line.id];return next;});
+              }} /></View>
             <View style={styles.field}><AppField label="Discount %" value={line.discount}
               keyboardType="decimal-pad" onChangeText={(value)=>editLine(line.id,{discount:value})} /></View></View>
+          {priceConflicts[line.id]?<View style={styles.reviewBox}>
+            <Text style={styles.warning}>The phone heard different prices. Choose the one you said before checkout.</Text>
+            <Row>{priceConflicts[line.id]!.map((amount)=><Choice key={amount}
+              title={`₹${(amount/100).toFixed(2)}`} selected={false} onPress={()=>{
+                editLine(line.id,{amount:decimal(amount,2)});
+                setPriceConflicts((current)=>{const next={...current};delete next[line.id];return next;});
+              }} />)}</Row>
+          </View>:null}
           {line.basisNeedsReview?<Text style={styles.warning}>Was ₹{line.amount} for each unit or for this whole line? Tap one option.</Text>:null}
           {line.unitNeedsReview?<View style={styles.reviewBox}>
             <Text style={styles.warning}>You said {line.quantity} {line.unit} at {line.spokenPrice}.

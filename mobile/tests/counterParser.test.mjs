@@ -83,6 +83,30 @@ test('comma before an oil price keeps the price with its item',()=>{
     [['चीनी',4000,9000],['महाकोश ऑयल',5000,10000]]);
 });
 
+test('a pause between an unfinished product and price keeps one bill item',()=>{
+  const heard='दो किलो तारामीरा, सौ रुपये किलो, तीन पीस साबुन, ₹28 प्रति पीस';
+  const parsed=parseCounterTranscript(heard,[]);
+  assert.equal(parsed.unparsed.length,0);
+  assert.deepEqual(parsed.lines.map((line)=>[line.product_name,line.quantity_milli,
+    line.amount_paise,line.unit_name]),[
+    ['तारामीरा',2000,10000,'kg'],['साबुन',3000,2800,'pc']]);
+  const numeric=parseCounterTranscript('2 kilo tarameera, 100 rupaye, 3 kg sugar 45 rupaye',[]);
+  assert.equal(numeric.lines.length,2);
+  assert.equal(numeric.lines[0]?.product_name,'tarameera');
+  assert.equal(numeric.lines[0]?.amount_paise,10000);
+  assert.equal(numeric.lines[1]?.product_name,'sugar');
+  assert.equal(numeric.lines[1]?.amount_paise,4500);
+});
+
+test('a price after a completed item never silently changes that item',()=>{
+  const parsed=parseCounterTranscript('2 किलो चीनी 45 रुपये किलो, 100 रुपये',[]);
+  assert.equal(parsed.lines[0]?.amount_paise,4500);
+  assert.deepEqual(parsed.unparsed,['100 रुपये']);
+  const next=parseCounterTranscript('2 किलो चीनी 45 रुपये किलो, ₹100 की 2 किलो मसूर',[]);
+  assert.deepEqual(next.lines.map((line)=>[line.product_name,line.price_basis,line.amount_paise]),
+    [['चीनी','per_unit',4500],['मसूर','line_total',10000]]);
+});
+
 test('kg and litre in one unpunctuated sentence stay as separate items',()=>{
   const result=parseCounterTranscript('2 किलो चीनी 45 किलो 1 लीटर तेल 160 लीटर',[]);
   assert.equal(result.unparsed.length,0);
@@ -130,4 +154,21 @@ test('spoken साढ़े नौ and the Android 9:30 quantity rendering both
     assert.equal(line?.amount_paise,8000,heard);
   }
   assert.equal(parseCounterTranscript('9:30 बजे दुकान खोलो',[]).lines.length,0);
+});
+
+test('clock-style half quantity and an explicit rate unit recover a dropped quantity unit',()=>{
+  const [line]=parseCounterTranscript('4:30 मैदा 160 रुपये प्रति किलो',[]).lines;
+  assert.equal(line?.product_name,'मैदा');
+  assert.equal(line?.quantity_milli,4500);
+  assert.equal(line?.unit_name,'kg');
+  assert.equal(line?.amount_paise,16000);
+  assert.equal(line?.basis_needs_review,false);
+  assert.equal(parseCounterTranscript('4:30 बजे दुकान खोलो',[]).lines.length,0);
+});
+
+test('clearly transcribed one hundred twenty-five and one hundred fifty-five retain the full price',()=>{
+  assert.equal(parseCounterTranscript('2 किलो तारामीरा एक सौ पच्चीस रुपये किलो',[])
+    .lines[0]?.amount_paise,12500);
+  assert.equal(parseCounterTranscript('2 किलो तारामीरा एक सौ पचपन रुपये किलो',[])
+    .lines[0]?.amount_paise,15500);
 });
