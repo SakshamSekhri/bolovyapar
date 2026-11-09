@@ -104,7 +104,8 @@ export function selectSpeechRanges(client: PlaybackRange[], analyzed: PlaybackRa
   return selected;
 }
 
-export async function processVoiceOrder(supplierBusinessId: string, sample: AudioSample, retailerBusinessId?: string) {
+export async function processVoiceOrder(supplierBusinessId: string, sample: AudioSample,
+  retailerBusinessId?: string, prefetchedSpeech?: SpeechResult) {
   const startedAt = Date.now();
   if (!env.GROQ_API_KEY) throw new Error('Groq API key is not configured');
   if (!pool) throw new Error('Database is not configured');
@@ -134,12 +135,12 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
     : ['लीटर', 'liter', 'किलो', 'kg'];
   const keyterms = [...unitHints, ...products.flatMap((product) => [product.name, ...product.aliases]).slice(0, 35),
     ...contacts.map((contact) => contact.name).slice(0, 10)];
-  const firstSpeech = await transcribeWithFallback(sample, keyterms);
+  const firstSpeech = prefetchedSpeech ?? await transcribeWithFallback(sample, keyterms);
   logger.info({ provider: firstSpeech.provider, elapsedMs: Date.now() - startedAt }, 'Voice transcription completed');
   const firstExtraction = await extractOrder(firstSpeech.transcript);
   logger.info({ elapsedMs: Date.now() - startedAt, itemCount: firstExtraction.items.length }, 'Voice extraction completed');
   const { speech, extraction, recoveredRateIndices, recoveredProductIndices, replacedByBackupIndices,
-    alternativeSpeech, alternativeExtraction, backupWarning } = env.SARVAM_API_KEY
+    alternativeSpeech, alternativeExtraction, backupWarning } = env.SARVAM_API_KEY && !prefetchedSpeech
     ? await recoverVoiceFieldsWithBackup(sample, keyterms, firstSpeech, firstExtraction, products, contacts)
     : { speech: firstSpeech, extraction: firstExtraction, recoveredRateIndices: [], recoveredProductIndices: [], replacedByBackupIndices: [],
       alternativeSpeech: null, alternativeExtraction: null,
@@ -179,9 +180,13 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
   delete publicSpeech.words;
   const publicAlternative = alternativeSpeech ? { ...alternativeSpeech } : null;
   if (publicAlternative) delete publicAlternative.words;
+  if (prefetchedSpeech)
+    for (const line of matched.lines) line.issues.push('This quick draft used overlapping audio parts; verify its product, quantity and final agreed price against the recording');
   return { speech: publicSpeech, alternative_speech: publicAlternative, alternative_extraction: alternativeExtraction,
     alternative_matched: alternativeMatched, extraction, matched,
-    backup_warning: backupWarning, audio_clips: clips, alternative_audio_clips: alternativeClips,
+    backup_warning: backupWarning ?? (prefetchedSpeech
+      ? 'Whisper started during recording. Review each price and any later negotiation before confirming.' : null),
+    audio_clips: clips, alternative_audio_clips: alternativeClips,
     speech_ranges: speechRanges,
     consent_recorded_at: new Date().toISOString(), audio_retained: false };
 }

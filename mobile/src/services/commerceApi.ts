@@ -209,8 +209,22 @@ export const commerceApi = {
   order: (token: string, id: string) => request<OrderDetail>(token, `/orders/${id}`),
   saveOrder: (token: string, data: OrderInput, id?: string) => request<{ order: string }>(token, id ? `/orders/${id}` : '/orders', id ? 'PUT' : 'POST', data),
   quoteOrder: (token: string, data: OrderInput) => request<{ quote: OrderQuote }>(token, '/orders/quote', 'POST', data),
+  transcribeVoiceChunk: async (token: string, uri: string, keyterms: string[]) => {
+    if (!defaultApiUrl) throw new Error('Set EXPO_PUBLIC_API_URL to your backend address');
+    const body = new FormData();
+    body.append('audio', new File(uri) as unknown as Blob, 'voice-chunk.wav');
+    body.append('consent', 'true');
+    body.append('keyterms', JSON.stringify(keyterms.slice(0, 35)));
+    const response = await authenticatedFetch(token, `${defaultApiUrl.replace(/\/$/, '')}/api/account/voice/chunk`,
+      { method: 'POST', body });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error?.message ?? 'Could not transcribe the audio part');
+    return result as { transcript: string; words: { word: string; start: number; end: number }[];
+      quality?: { avgLogprob: number | null; maxNoSpeechProb: number | null } };
+  },
   processVoice: async (token: string, sample: { uri: string; name: string; mimeType: string; file?: globalThis.File;
-    playbackRanges?: { start_sec: number; end_sec: number }[] }): Promise<VoiceResult> => {
+    playbackRanges?: { start_sec: number; end_sec: number }[] },
+    prefetched?: { transcript: string; words: { word: string; start: number; end: number }[] }): Promise<VoiceResult> => {
     if (!defaultApiUrl) throw new Error('Set EXPO_PUBLIC_API_URL to your backend address');
     const body = new FormData();
     if (Platform.OS === 'web') {
@@ -222,6 +236,7 @@ export const commerceApi = {
     }
     body.append('consent', 'true');
     body.append('comparison', 'fast');
+    if (prefetched) body.append('prefetched_speech', JSON.stringify(prefetched));
     if (sample.playbackRanges?.length) body.append('playback_ranges', JSON.stringify(sample.playbackRanges));
     const response = await authenticatedFetch(token, `${defaultApiUrl.replace(/\/$/, '')}/api/account/voice/process`, {
       method: 'POST', body

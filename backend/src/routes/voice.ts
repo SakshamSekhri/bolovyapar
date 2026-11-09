@@ -3,6 +3,7 @@ import multer from 'multer';
 import { z } from 'zod';
 import { pool } from '../database/pool.js';
 import { processVoiceOrder } from '../services/processVoiceOrder.js';
+import { GroqWhisperSpeechProvider } from '../services/voice.js';
 
 export const voiceRouter = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4 } });
@@ -23,6 +24,28 @@ function failure(response: Response, error: unknown) {
   response.status(configuration ? 503 : clientError ? 400 : 502).json({ error: { code: configuration ? 'AI_NOT_CONFIGURED' : clientError ? 'INVALID_AUDIO' : 'AI_PROCESSING_FAILED', message } });
 }
 
+voiceRouter.post('/chunk', (request, response, next) => upload.single('audio')(request, response, (error) => {
+  if (error) { failure(response, error); return; }
+  next();
+}), async (request: Request, response: Response) => {
+  try {
+    if (request.body.consent !== 'true') throw new Error('Recording consent is required');
+    if (!request.file || !allowed.has(request.file.mimetype) || !isAudio(request.file.buffer))
+      throw new Error('Upload a valid audio chunk');
+    if (!pool) throw new Error('Database is not configured');
+    const seller = (await pool.query('select id from public.businesses where owner_id=$1 and kind=$2',
+      [response.locals.account.user.id, 'supplier'])).rows[0];
+    if (!seller) { response.status(403).json({ error: { code: 'SUPPLIER_REQUIRED', message: 'Supplier account required' } }); return; }
+    const keyterms = z.array(z.string().trim().min(1).max(60)).max(35).safeParse(
+      request.body.keyterms ? JSON.parse(request.body.keyterms) : []);
+    const speech = await new GroqWhisperSpeechProvider().transcribe({ buffer: request.file.buffer,
+      mimeType: request.file.mimetype, filename: request.file.originalname.slice(0, 100) || 'chunk.wav',
+      source: 'memo' }, keyterms.success ? keyterms.data : []);
+    response.json({ transcript: speech.transcript, words: speech.words ?? [],
+      language_code: speech.language_code, quality: speech.quality });
+  } catch (error) { failure(response, error); }
+});
+
 voiceRouter.post('/process', (request, response, next) => upload.single('audio')(request, response, (error) => {
   if (error) { failure(response, error); return; }
   next();
@@ -40,9 +63,19 @@ voiceRouter.post('/process', (request, response, next) => upload.single('audio')
       start_sec: z.number().finite().min(0).max(120), end_sec: z.number().finite().min(0).max(120)
     }).refine((range) => range.end_sec > range.start_sec)).max(100)
       .parse(JSON.parse(request.body.playback_ranges)) : undefined;
+    let prefetchedInput: unknown = null;
+    try { if (request.body.prefetched_speech) prefetchedInput = JSON.parse(request.body.prefetched_speech); }
+    catch { /* Invalid preview data uses the complete recording instead. */ }
+    const prefetched = z.object({ transcript: z.string().trim().min(1).max(10000),
+      words: z.array(z.object({ word: z.string().max(100), start: z.number().finite().min(0).max(120),
+        end: z.number().finite().min(0).max(120) })).max(2000) }).safeParse(
+      prefetchedInput);
     const result = await processVoiceOrder(seller.id, { buffer: request.file.buffer,
       mimeType: request.file.mimetype, filename: request.file.originalname.slice(0, 100) || 'sample.m4a',
-      source: 'memo', forceComparison: comparison, playbackRanges });
+      source: 'memo', forceComparison: comparison, playbackRanges }, undefined, prefetched.success ? {
+        transcript: prefetched.data.transcript, words: prefetched.data.words, language_code: null,
+        provider: 'groq:whisper-large-v3-turbo'
+      } : undefined);
     response.json(result);
   } catch (error) { failure(response, error); }
 });
