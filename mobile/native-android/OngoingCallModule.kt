@@ -187,10 +187,13 @@ class OngoingCallModule(private val context: ReactApplicationContext) : ReactCon
           if (reviewPlayer !== player) return@setOnPreparedListener
           try {
             reviewEnhancer = LoudnessEnhancer(player.audioSessionId).apply {
-              setTargetGain(1200)
+              setTargetGain(2400)
               enabled = true
             }
-          } catch (_: Exception) { /* Some devices do not support this optional effect. */ }
+            Log.i("BoloReviewAudio", "loudness boost active: ${reviewEnhancer?.targetGain} mB")
+          } catch (error: Exception) {
+            Log.w("BoloReviewAudio", "loudness boost unavailable", error)
+          }
           if (segments.isNotEmpty()) player.seekTo(segments[0].first)
           else player.start()
           toneHandler.postDelayed({
