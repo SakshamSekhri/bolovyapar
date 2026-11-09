@@ -457,7 +457,7 @@ const orderResponseFormat = {
   }
 };
 
-export async function extractOrder(transcript: string): Promise<Extraction> {
+export async function extractOrder(transcript: string, retry = 0): Promise<Extraction> {
   if (!env.GROQ_API_KEY) throw new Error('Groq API key is not configured');
   const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
     method: 'POST',
@@ -474,6 +474,13 @@ export async function extractOrder(transcript: string): Promise<Extraction> {
         { role: 'user', content: transcript }
       ] }), signal: AbortSignal.timeout(45000)
   });
+  if (response.status === 429 && retry === 0) {
+    const retryAfter = Number(response.headers.get('retry-after') ?? '2');
+    if (Number.isFinite(retryAfter) && retryAfter >= 0 && retryAfter <= 20) {
+      await new Promise((resolve) => setTimeout(resolve, Math.ceil(retryAfter * 1000) + 200));
+      return extractOrder(transcript, 1);
+    }
+  }
   const data = z.object({ choices: z.array(z.object({ message: z.object({ content: z.string() }) })).min(1) }).parse(await providerResponse(response, 'Groq'));
   let decoded: unknown;
   try { decoded = JSON.parse(data.choices[0]!.message.content); }

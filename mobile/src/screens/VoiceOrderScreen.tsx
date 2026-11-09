@@ -171,6 +171,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const prefetchedSpeech = useRef<{ transcript: string; words: { word: string; start: number; end: number }[] } | null>(null);
   const processingGeneration = useRef(0);
   const [earlyTranscript, setEarlyTranscript] = useState('');
+  const [previewWarning, setPreviewWarning] = useState(false);
   const { stream: audioStream } = useAudioStream({ sampleRate: 16000, channels: 1, encoding: 'int16',
     onBuffer: (buffer) => {
       if (!recordingRef.current || pausedRef.current || recordingMode.current !== 'stream') return;
@@ -188,10 +189,12 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       setMeterHistory((current) => [...current.slice(1), meterLevel(db)]);
       chunkPeakDb.current = Math.max(chunkPeakDb.current, db);
       if (db >= Math.min(-34, chunkPeakDb.current - 12)) lastSpeechAt.current = elapsed;
+      const firstChunk = chunkTasks.current.length === 0;
       if (pcmBytes.current >= nextChunkAt.current && shouldFlushVoiceChunk(
-        (pcmBytes.current - chunkCursor.current) / (buffer.sampleRate * 2), elapsed - lastSpeechAt.current)) {
+        (pcmBytes.current - chunkCursor.current) / (buffer.sampleRate * 2),
+        elapsed - lastSpeechAt.current, firstChunk)) {
         queueVoiceChunk(pcmBytes.current);
-        nextChunkAt.current = pcmBytes.current + buffer.sampleRate * 2 * 5.8;
+        nextChunkAt.current = pcmBytes.current + buffer.sampleRate * 2 * 15;
         chunkPeakDb.current = -80;
         lastSpeechAt.current = elapsed;
       }
@@ -556,7 +559,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         const ordered = [...completedChunks.current].sort((a, b) => a.startSec - b.startSec);
         setEarlyTranscript(mergeTimedTranscripts(ordered)?.transcript ?? ordered.map((item) => item.transcript).join(' '));
         return part;
-      }).catch(() => null).finally(() => { try { if (file.exists) file.delete(); } catch { /* OS cleanup. */ } });
+      }).catch(() => { setPreviewWarning(true); return null; })
+      .finally(() => { try { if (file.exists) file.delete(); } catch { /* OS cleanup. */ } });
     chunkTasks.current.push(task);
   }
 
@@ -594,7 +598,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           audioStream.stop();
           const rate = pcmRate.current, bytes = pcmBytes.current;
           if (bytes < rate) throw new Error('Recording was too short; try speaking again');
-          if (bytes > chunkCursor.current) queueVoiceChunk(bytes);
+          if (durationSeconds <= 30 && bytes > chunkCursor.current) queueVoiceChunk(bytes);
           const output = new File(Paths.cache, `voice-order-${randomUUID()}.wav`);
           output.write(wavBytes(pcmParts.current, 0, bytes, rate));
           uri = output.uri;
@@ -613,12 +617,13 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       }
       setSample(finishedSample);
       setResult(null); setQuote(null);
-      if (recordingMode.current === 'stream' && chunkTasks.current.length) {
+      if (durationSeconds <= 30 && recordingMode.current === 'stream' && chunkTasks.current.length) {
         const chunks = await Promise.all(chunkTasks.current);
         prefetchedSpeech.current = !chunkFailed.current && chunks.every(Boolean)
           ? mergeTimedTranscripts(chunks as TimedTranscript[]) : null;
       }
-      if (consent) void processSample(finishedSample, prefetchedSpeech.current ?? undefined);
+      if (consent) void processSample(finishedSample,
+        durationSeconds <= 30 ? prefetchedSpeech.current ?? undefined : undefined);
       else setNotice('Recording ready. Confirm consent, then process it.');
     } catch (cause) { setError(message(cause)); }
     finally {
@@ -674,7 +679,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     nextChunkAt.current = 16000 * 2 * 5.8; chunkCursor.current = 0;
     chunkPeakDb.current = -80; lastSpeechAt.current = 0;
     chunkTasks.current = []; completedChunks.current = []; chunkFailed.current = false;
-    prefetchedSpeech.current = null; setEarlyTranscript('');
+    prefetchedSpeech.current = null; setEarlyTranscript(''); setPreviewWarning(false);
     pausedRef.current = false;
     try {
       if (Platform.OS === 'web' && typeof MediaRecorder !== 'undefined') {
@@ -996,10 +1001,13 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         <AppButton title="Upload audio" icon="plus" variant="secondary" onPress={() => void pickAudio()} disabled={busy || recording || finishingRecording} />
       </Row>
       {recording ? <Text style={styles.warning}>{paused ? 'Paused' : 'Recording'} · {Math.floor(recordedSeconds / 60)}:{String(recordedSeconds % 60).padStart(2, '0')} / 2:00</Text> : null}
-      {earlyTranscript && recording ? <View style={styles.meterCard}>
+      {earlyTranscript && (recording || finishingRecording || busy) ? <View style={styles.meterCard}>
         <Text style={styles.hint}>Whisper is hearing parts while you speak. This is an early transcript; the order appears after the full conversation is checked.</Text>
         <Text style={styles.body}>{earlyTranscript}</Text>
       </View> : null}
+      {previewWarning && recording ? <Text style={styles.warning}>
+        Live text is temporarily unavailable. The complete recording is still being saved for the order.
+      </Text> : null}
       {recording && !paused ? <View style={styles.meterCard} accessibilityRole="progressbar"
         accessibilityLabel="Live microphone level" accessibilityValue={{ min: 0, max: 100,
           now: Math.round((meterHistory[meterHistory.length - 1] ?? 0) * 100) }}>

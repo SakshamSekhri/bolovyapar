@@ -3,9 +3,12 @@ export type TimedTranscript = { startSec: number; endSec: number; transcript: st
   words?: { word: string; start: number; end: number }[] };
 
 // Wait for a brief pause after the minimum chunk length; cap the wait for continuous speech.
-export function shouldFlushVoiceChunk(secondsSinceLastChunk: number, secondsSinceSpeech: number) {
-  return secondsSinceLastChunk >= 10.5 ||
-    secondsSinceLastChunk >= 5.8 && secondsSinceSpeech >= 0.55;
+export function shouldFlushVoiceChunk(secondsSinceLastChunk: number, secondsSinceSpeech: number,
+  firstChunk: boolean) {
+  const minimum = firstChunk ? 5.8 : 15;
+  const maximum = firstChunk ? 10.5 : 20;
+  return secondsSinceLastChunk >= maximum ||
+    secondsSinceLastChunk >= minimum && secondsSinceSpeech >= 0.55;
 }
 
 export function wavBytes(parts: PcmPart[], start: number, end: number, sampleRate: number) {

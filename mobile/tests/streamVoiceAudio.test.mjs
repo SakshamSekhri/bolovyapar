@@ -3,10 +3,13 @@ import test from 'node:test';
 import { mergeTimedTranscripts, shouldFlushVoiceChunk, wavBytes } from '../src/services/streamVoiceAudio.ts';
 
 test('voice chunks wait for a short pause after speech or a bounded maximum', () => {
-  assert.equal(shouldFlushVoiceChunk(5.9, 0.1), false);
-  assert.equal(shouldFlushVoiceChunk(6.2, 0.8), true);
-  assert.equal(shouldFlushVoiceChunk(10.4, 0.1), false);
-  assert.equal(shouldFlushVoiceChunk(10.5, 0.1), true);
+  assert.equal(shouldFlushVoiceChunk(5.9, 0.1, true), false);
+  assert.equal(shouldFlushVoiceChunk(6.2, 0.8, true), true);
+  assert.equal(shouldFlushVoiceChunk(10.4, 0.1, true), false);
+  assert.equal(shouldFlushVoiceChunk(10.5, 0.1, true), true);
+  assert.equal(shouldFlushVoiceChunk(14.9, 1, false), false);
+  assert.equal(shouldFlushVoiceChunk(15.2, 0.8, false), true);
+  assert.equal(shouldFlushVoiceChunk(20, 0, false), true);
 });
 
 test('WAV chunks contain exactly the requested PCM interval', () => {
