@@ -19,7 +19,8 @@ import { Screen } from '../components/Screen';
 import { commerceApi, type Contact, type OrderInput, type Product, type VoiceResult } from '../services/commerceApi';
 import { callsApi } from '../services/callsApi';
 import { prepareVoiceAudio } from '../services/prepareVoiceAudio';
-import { mergeTimedTranscripts, wavBytes, type PcmPart, type TimedTranscript } from '../services/streamVoiceAudio';
+import { mergeTimedTranscripts, shouldFlushVoiceChunk, wavBytes, type PcmPart,
+  type TimedTranscript } from '../services/streamVoiceAudio';
 import { colors, radius, spacing, type } from '../theme/tokens';
 import { Choice, Notice, Row, SectionTitle, decimal, displayQuantity, displayUnit, parseDecimal, rupees } from './CommerceCommon';
 
@@ -162,6 +163,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const pcmRate = useRef(16000);
   const nextChunkAt = useRef(0);
   const chunkCursor = useRef(0);
+  const chunkPeakDb = useRef(-80);
+  const lastSpeechAt = useRef(0);
   const chunkTasks = useRef<Promise<TimedTranscript | null>[]>([]);
   const completedChunks = useRef<TimedTranscript[]>([]);
   const chunkFailed = useRef(false);
@@ -183,9 +186,14 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const elapsed = pcmBytes.current / (buffer.sampleRate * 2);
       meterSamples.current.push({ at: elapsed, db });
       setMeterHistory((current) => [...current.slice(1), meterLevel(db)]);
-      while (pcmBytes.current >= nextChunkAt.current) {
-        queueVoiceChunk(nextChunkAt.current);
-        nextChunkAt.current += buffer.sampleRate * 2 * 6;
+      chunkPeakDb.current = Math.max(chunkPeakDb.current, db);
+      if (db >= Math.min(-34, chunkPeakDb.current - 12)) lastSpeechAt.current = elapsed;
+      if (pcmBytes.current >= nextChunkAt.current && shouldFlushVoiceChunk(
+        (pcmBytes.current - chunkCursor.current) / (buffer.sampleRate * 2), elapsed - lastSpeechAt.current)) {
+        queueVoiceChunk(pcmBytes.current);
+        nextChunkAt.current = pcmBytes.current + buffer.sampleRate * 2 * 5.8;
+        chunkPeakDb.current = -80;
+        lastSpeechAt.current = elapsed;
       }
     } });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -530,7 +538,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   function queueVoiceChunk(end: number) {
     if (!session || !consent || end <= chunkCursor.current) return;
     const rate = pcmRate.current;
-    const start = Math.max(0, chunkCursor.current - rate * 2);
+    const start = Math.max(0, chunkCursor.current - rate * 2 * 2);
     chunkCursor.current = end;
     const file = new File(Paths.cache, `voice-part-${randomUUID()}.wav`);
     try { file.write(wavBytes(pcmParts.current, start, end, rate)); }
@@ -545,8 +553,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         const part = { startSec: start / (rate * 2), endSec: end / (rate * 2),
           transcript: speech.transcript, words: speech.words };
         completedChunks.current.push(part);
-        setEarlyTranscript([...completedChunks.current].sort((a, b) => a.startSec - b.startSec)
-          .map((item) => item.transcript).join(' '));
+        const ordered = [...completedChunks.current].sort((a, b) => a.startSec - b.startSec);
+        setEarlyTranscript(mergeTimedTranscripts(ordered)?.transcript ?? ordered.map((item) => item.transcript).join(' '));
         return part;
       }).catch(() => null).finally(() => { try { if (file.exists) file.delete(); } catch { /* OS cleanup. */ } });
     chunkTasks.current.push(task);
@@ -663,7 +671,8 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     recordedMs.current = 0; setRecordedSeconds(0); setPaused(false);
     meterSamples.current = []; latestMeterDb.current = undefined;
     pcmParts.current = []; pcmBytes.current = 0; pcmRate.current = 16000;
-    nextChunkAt.current = 16000 * 2 * 6; chunkCursor.current = 0;
+    nextChunkAt.current = 16000 * 2 * 5.8; chunkCursor.current = 0;
+    chunkPeakDb.current = -80; lastSpeechAt.current = 0;
     chunkTasks.current = []; completedChunks.current = []; chunkFailed.current = false;
     prefetchedSpeech.current = null; setEarlyTranscript('');
     pausedRef.current = false;
@@ -804,17 +813,13 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         if (preparedWebAudioUrl.current) URL.revokeObjectURL(preparedWebAudioUrl.current);
         preparedWebAudioUrl.current = uploaded && uploaded !== selectedSample.file ? URL.createObjectURL(uploaded) : null;
       }
-      const fullCheck = prefetched
-        ? commerceApi.processVoice(session.access_token, preparedSample).then((value) => ({ value, error: null as unknown }),
-          (error: unknown) => ({ value: null, error })) : null;
       let parsed: VoiceResult;
       try { parsed = await commerceApi.processVoice(session.access_token, preparedSample, prefetched); }
       catch (quickError) {
-        if (!fullCheck) throw quickError;
-        const checked = await fullCheck;
-        if (!checked.value) throw checked.error ?? quickError;
+        if (!prefetched) throw quickError;
+        const checked = await commerceApi.processVoice(session.access_token, preparedSample);
         if (generation === processingGeneration.current) {
-          applyVoiceResult(checked.value);
+          applyVoiceResult(checked);
           setFullCheckPending(false);
         }
         return;
@@ -824,7 +829,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const completeRange = selectedSample.durationSeconds
         ? [{ start_sec: 0, end_sec: selectedSample.durationSeconds }] : parsed.speech_ranges;
       applyVoiceResult({ ...parsed, speech_ranges: completeRange, audio_clips: [] });
-      if (fullCheck) void fullCheck.then((checked) => {
+      // Start the complete pass after the quick draft, so two uploads do not compete for mobile bandwidth.
+      if (prefetched) void commerceApi.processVoice(session.access_token, preparedSample)
+        .then((value) => ({ value, error: null as unknown }),
+          (error: unknown) => ({ value: null, error })).then((checked) => {
         if (generation !== processingGeneration.current) return;
         setFullCheckPending(false);
         if (!checked.value) {

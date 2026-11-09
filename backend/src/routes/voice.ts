@@ -2,8 +2,9 @@ import { Router, type Request, type Response } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { pool } from '../database/pool.js';
+import { env } from '../config/env.js';
 import { processVoiceOrder } from '../services/processVoiceOrder.js';
-import { GroqWhisperSpeechProvider } from '../services/voice.js';
+import { GroqWhisperSpeechProvider, SarvamSpeechProvider } from '../services/voice.js';
 
 export const voiceRouter = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 4 } });
@@ -38,11 +39,24 @@ voiceRouter.post('/chunk', (request, response, next) => upload.single('audio')(r
     if (!seller) { response.status(403).json({ error: { code: 'SUPPLIER_REQUIRED', message: 'Supplier account required' } }); return; }
     const keyterms = z.array(z.string().trim().min(1).max(60)).max(35).safeParse(
       request.body.keyterms ? JSON.parse(request.body.keyterms) : []);
-    const speech = await new GroqWhisperSpeechProvider().transcribe({ buffer: request.file.buffer,
+    const sample = { buffer: request.file.buffer,
       mimeType: request.file.mimetype, filename: request.file.originalname.slice(0, 100) || 'chunk.wav',
-      source: 'memo' }, keyterms.success ? keyterms.data : []);
+      source: 'memo' as const };
+    const hints = keyterms.success ? keyterms.data : [];
+    const whisper = await new GroqWhisperSpeechProvider().transcribe(sample, hints);
+    const quality = whisper.quality;
+    const unreliable = quality?.avgLogprob !== null && quality?.avgLogprob !== undefined &&
+      quality.avgLogprob < -0.7 || quality?.maxNoSpeechProb !== null &&
+      quality?.maxNoSpeechProb !== undefined && quality.maxNoSpeechProb > 0.8 ||
+      quality?.maxCompressionRatio !== null && quality?.maxCompressionRatio !== undefined &&
+      quality.maxCompressionRatio > 2.6;
+    let speech = whisper;
+    if (unreliable && env.SARVAM_API_KEY) {
+      try { speech = await new SarvamSpeechProvider().transcribe({ ...sample, source: undefined }, hints); }
+      catch { /* Keep Whisper's result; the complete recording is checked after Finish. */ }
+    }
     response.json({ transcript: speech.transcript, words: speech.words ?? [],
-      language_code: speech.language_code, quality: speech.quality });
+      language_code: speech.language_code, provider: speech.provider, quality: speech.quality });
   } catch (error) { failure(response, error); }
 });
 

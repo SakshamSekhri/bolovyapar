@@ -2,6 +2,12 @@ export type PcmPart = { bytes: Uint8Array; start: number; end: number };
 export type TimedTranscript = { startSec: number; endSec: number; transcript: string;
   words?: { word: string; start: number; end: number }[] };
 
+// Wait for a brief pause after the minimum chunk length; cap the wait for continuous speech.
+export function shouldFlushVoiceChunk(secondsSinceLastChunk: number, secondsSinceSpeech: number) {
+  return secondsSinceLastChunk >= 10.5 ||
+    secondsSinceLastChunk >= 5.8 && secondsSinceSpeech >= 0.55;
+}
+
 export function wavBytes(parts: PcmPart[], start: number, end: number, sampleRate: number) {
   const length = Math.max(0, end - start);
   const wav = new Uint8Array(44 + length);
@@ -29,11 +35,16 @@ export function mergeTimedTranscripts(chunks: TimedTranscript[]) {
     if (!chunk.words?.length) return null;
     for (const word of chunk.words) {
       const start = chunk.startSec + word.start, end = chunk.startSec + word.end;
-      if (!word.word.trim() || !Number.isFinite(start) || !Number.isFinite(end) || end <= start ||
-        (start + end) / 2 < coveredUntil - 0.12) continue;
-      words.push({ word: word.word, start, end });
+      if (!word.word.trim() || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+      const midpoint = (start + end) / 2;
+      if (midpoint < coveredUntil - 0.12) {
+        const previous = words.findLastIndex((entry) => Math.abs((entry.start + entry.end) / 2 - midpoint) < 0.38);
+        if (previous >= 0) words[previous] = { word: word.word, start, end };
+        else words.push({ word: word.word, start, end });
+      } else words.push({ word: word.word, start, end });
     }
     coveredUntil = Math.max(coveredUntil, chunk.endSec);
   }
+  words.sort((left, right) => left.start - right.start);
   return words.length ? { transcript: words.map((word) => word.word).join(' ').trim(), words } : null;
 }

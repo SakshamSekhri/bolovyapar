@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mergeTimedTranscripts, wavBytes } from '../src/services/streamVoiceAudio.ts';
+import { mergeTimedTranscripts, shouldFlushVoiceChunk, wavBytes } from '../src/services/streamVoiceAudio.ts';
+
+test('voice chunks wait for a short pause after speech or a bounded maximum', () => {
+  assert.equal(shouldFlushVoiceChunk(5.9, 0.1), false);
+  assert.equal(shouldFlushVoiceChunk(6.2, 0.8), true);
+  assert.equal(shouldFlushVoiceChunk(10.4, 0.1), false);
+  assert.equal(shouldFlushVoiceChunk(10.5, 0.1), true);
+});
 
 test('WAV chunks contain exactly the requested PCM interval', () => {
   const parts = [
@@ -28,4 +35,16 @@ test('overlapping Whisper chunks keep one ordered conversation', () => {
   assert.equal(merged?.transcript, '2 kilo maida 125 rupaye');
   assert.equal(merged?.words.length, 5);
   assert.equal(mergeTimedTranscripts([{ startSec: 0, endSec: 6, transcript: 'maida' }]), null);
+});
+
+test('later context repairs a misheard word and preserves a price inside the overlap', () => {
+  const merged = mergeTimedTranscripts([
+    { startSec: 0, endSec: 7, transcript: '2 kilo gudri', words: [
+      { word: '2', start: 4.1, end: 4.3 }, { word: 'kilo', start: 4.4, end: 4.7 },
+      { word: 'gudri', start: 5.5, end: 5.9 }] },
+    { startSec: 5, endSec: 12, transcript: 'Goodrick tea 125 rupaye', words: [
+      { word: 'Goodrick', start: 0.5, end: 0.9 }, { word: 'tea', start: 1, end: 1.2 },
+      { word: '125', start: 1.6, end: 1.9 }, { word: 'rupaye', start: 2.1, end: 2.4 }] }
+  ]);
+  assert.equal(merged?.transcript, '2 kilo Goodrick tea 125 rupaye');
 });
