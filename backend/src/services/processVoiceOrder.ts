@@ -161,6 +161,9 @@ export async function processVoiceOrder(supplierBusinessId: string, sample: Audi
     if(item.quantity!==null && other?.quantity!==null && other?.quantity!==undefined &&
       item.quantity!==other.quantity)
       matched.lines[index]?.issues.push(`Transcriptions disagree on quantity: ${item.quantity} versus ${other.quantity}. Check the audio before billing`);
+    if (item.rate !== null && other?.rate !== null && other?.rate !== undefined &&
+      item.rate !== other.rate)
+      matched.lines[index]?.issues.push(`Transcriptions disagree on price: ₹${item.rate} versus ₹${other.rate}. Check the audio before billing`);
   }
   if (backupWarning && sample.source === 'call')
     for (const line of matched.lines) line.issues.push(backupWarning);

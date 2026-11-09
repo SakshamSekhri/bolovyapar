@@ -4,7 +4,8 @@ import { RecordingPresets, createAudioPlayer, requestRecordingPermissionsAsync, 
 import { playReviewAudio, prepareMediaPlayback, stopReviewAudio } from '../services/mediaPlayback';
 import { meterSpeechRanges, type MeterSample, type SpeechRange } from '../services/meterSpeechRanges';
 import * as DocumentPicker from 'expo-document-picker';
-import { File, Paths } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 import { randomUUID } from 'expo-crypto';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -229,6 +230,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const [meterHistory, setMeterHistory] = useState<number[]>(Array(18).fill(0));
   const [meterAvailable, setMeterAvailable] = useState(true);
   const [sample, setSample] = useState<Sample | null>(null);
+  const [recoverableRecordings, setRecoverableRecordings] = useState<File[]>([]);
   const [consent, setConsent] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
@@ -238,6 +240,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const [fullCheckPending, setFullCheckPending] = useState(false);
   const [fullCheckResult, setFullCheckResult] = useState<VoiceResult | null>(null);
   const [fullCheckConflict, setFullCheckConflict] = useState(false);
+  const [fullCheckFailed, setFullCheckFailed] = useState(false);
   const [contactId, setContactId] = useState('');
   const [retailerSearch, setRetailerSearch] = useState('');
   const [retailerReviewed, setRetailerReviewed] = useState(false);
@@ -307,14 +310,30 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       webMeter.current = null;
     }
     webRecorder.current?.stream.getTracks().forEach((track) => track.stop());
-    releaseTemporaryRecording();
+    releaseTemporaryRecording(false);
   }, []);
 
-  function releaseTemporaryRecording() {
+  useEffect(() => {
+    if (Platform.OS === 'web' || !session?.user.id) return;
+    try {
+      const prefix = `voice-order-${session.user.id}-`;
+      const recordings = new Directory(Paths.document).list()
+        .filter((entry): entry is File => entry instanceof File && entry.name.startsWith(prefix))
+        .sort((a, b) => (b.modificationTime ?? 0) - (a.modificationTime ?? 0));
+      setRecoverableRecordings(recordings);
+    } catch { setRecoverableRecordings([]); }
+  }, [session?.user.id]);
+
+  function releaseTemporaryRecording(deleteNative = true) {
     if (webSampleUrl.current) { URL.revokeObjectURL(webSampleUrl.current); webSampleUrl.current = null; }
     if (preparedWebAudioUrl.current) { URL.revokeObjectURL(preparedWebAudioUrl.current); preparedWebAudioUrl.current = null; }
     if (temporaryNativeAudio.current) {
-      try { const file = new File(temporaryNativeAudio.current); if (file.exists) file.delete(); } catch { /* Cache cleanup can be retried by the OS. */ }
+      const uri = temporaryNativeAudio.current;
+      if (deleteNative) {
+        try { const file = new File(uri); if (file.exists) file.delete(); }
+        catch { /* The recording can be removed from the app later. */ }
+        setRecoverableRecordings((current) => current.filter((file) => file.uri !== uri));
+      }
       temporaryNativeAudio.current = null;
     }
   }
@@ -599,12 +618,18 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           const rate = pcmRate.current, bytes = pcmBytes.current;
           if (bytes < rate) throw new Error('Recording was too short; try speaking again');
           if (durationSeconds <= 30 && bytes > chunkCursor.current) queueVoiceChunk(bytes);
-          const output = new File(Paths.cache, `voice-order-${randomUUID()}.wav`);
+          const output = new File(Paths.document, `voice-order-${session!.user.id}-${randomUUID()}.wav`);
           output.write(wavBytes(pcmParts.current, 0, bytes, rate));
+          setRecoverableRecordings((current) => [output, ...current]);
           uri = output.uri;
         } else {
           await recorder.stop();
-          uri = recorder.uri;
+          if (recorder.uri) {
+            const output = new File(Paths.document, `voice-order-${session!.user.id}-${randomUUID()}.m4a`);
+            await new File(recorder.uri).copy(output);
+            setRecoverableRecordings((current) => [output, ...current]);
+            uri = output.uri;
+          } else uri = null;
         }
         if (!uri) throw new Error('Recording did not produce an audio file');
         temporaryNativeAudio.current = uri;
@@ -670,7 +695,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   }
   async function startRecording() {
     processingGeneration.current++;
-    setFullCheckPending(false); setFullCheckResult(null); setFullCheckConflict(false);
+    setFullCheckPending(false); setFullCheckResult(null); setFullCheckConflict(false); setFullCheckFailed(false);
     setError(null); setNotice(null);
     setMeterHistory(Array(18).fill(0)); setMeterAvailable(true);
     recordedMs.current = 0; setRecordedSeconds(0); setPaused(false);
@@ -699,7 +724,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           startWebMeter(stream);
         } catch (cause) { stream.getTracks().forEach((track) => track.stop()); throw cause; }
         recordingMode.current = 'web'; recordingRef.current = true;
-        stopCallPlayback(); releaseTemporaryRecording();
+        stopCallPlayback(); releaseTemporaryRecording(false);
         setRecording(true); setSample(null); setResult(null); setQuote(null);
         armRecordingTimer();
         return;
@@ -707,7 +732,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const permission = await requestRecordingPermissionsAsync();
       if (!permission.granted) throw new Error('Microphone permission is required');
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
-      stopCallPlayback(); releaseTemporaryRecording();
+      stopCallPlayback(); releaseTemporaryRecording(false);
       if (Platform.OS === 'android') {
         recordingMode.current = 'stream';
         recordingRef.current = true;
@@ -732,14 +757,33 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       const asset = chosen.assets[0];
       if (!asset) return;
       processingGeneration.current++;
-      setFullCheckPending(false); setFullCheckResult(null); setFullCheckConflict(false);
+      setFullCheckPending(false); setFullCheckResult(null); setFullCheckConflict(false); setFullCheckFailed(false);
       if (asset.size && asset.size > 10 * 1024 * 1024) throw new Error('Audio must be under 10 MB');
       if (temporaryNativeAudio.current === asset.uri) temporaryNativeAudio.current = null;
-      stopCallPlayback(); releaseTemporaryRecording();
+      stopCallPlayback(); releaseTemporaryRecording(false);
       prefetchedSpeech.current = null;
       if (Platform.OS !== 'web') temporaryNativeAudio.current = asset.uri;
       setSample({ uri: asset.uri, name: asset.name, mimeType: audioMime(asset.name, asset.mimeType), file: asset.file });
       setResult(null); setQuote(null);
+    } catch (cause) { setError(message(cause)); }
+  }
+  function restoreRecording(file: File) {
+    if (busy || recording || finishingRecording) return;
+    stopCallPlayback(); releaseTemporaryRecording(false);
+    processingGeneration.current++; prefetchedSpeech.current = null;
+    setFullCheckPending(false); setFullCheckResult(null); setFullCheckConflict(false); setFullCheckFailed(false);
+    temporaryNativeAudio.current = file.uri;
+    const wav = file.extension.toLowerCase() === '.wav';
+    setSample({ uri: file.uri, name: file.name, mimeType: wav ? 'audio/wav' : 'audio/mp4',
+      durationSeconds: wav ? Math.ceil(Math.max(0, file.size - 44) / 32000) : undefined });
+    setResult(null); setLines([]); setQuote(null); setError(null);
+    setNotice('Unfinished recording restored. Listen to it, then transcribe again when ready.');
+  }
+  async function shareRecording() {
+    if (!sample || Platform.OS === 'web') return;
+    try {
+      if (!await Sharing.isAvailableAsync()) throw new Error('Sharing is unavailable on this device');
+      await Sharing.shareAsync(sample.uri, { mimeType: sample.mimeType, dialogTitle: 'Share voice order recording' });
     } catch (cause) { setError(message(cause)); }
   }
   function applyVoiceResult(parsed: VoiceResult) {
@@ -809,7 +853,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
     const generation = ++processingGeneration.current;
     processingRef.current = true;
     setBusy(true); setError(null); setNotice(null); setQuote(null);
-    setFullCheckPending(Boolean(prefetched)); setFullCheckResult(null); setFullCheckConflict(false);
+    setFullCheckPending(Boolean(prefetched)); setFullCheckResult(null); setFullCheckConflict(false); setFullCheckFailed(false);
     try {
       const uploaded = Platform.OS === 'web' && selectedSample.file ? await prepareVoiceAudio(selectedSample.file) : selectedSample.file;
       const preparedSample = uploaded && uploaded !== selectedSample.file
@@ -841,6 +885,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         if (generation !== processingGeneration.current) return;
         setFullCheckPending(false);
         if (!checked.value) {
+          setFullCheckFailed(true);
           setNotice('The full recording check could not finish. Listen to the original and verify every field before confirming.');
           return;
         }
@@ -866,7 +911,10 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
         }
       });
     } catch (cause) {
-      if (generation === processingGeneration.current) { setError(message(cause)); setFullCheckPending(false); }
+      if (generation === processingGeneration.current) {
+        setError(message(cause)); setFullCheckPending(false);
+        if (result) setFullCheckFailed(true);
+      }
     }
     finally { processingRef.current = false; setBusy(false); }
   }
@@ -905,7 +953,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
   const inputKey = useMemo(() => { try { return JSON.stringify(orderInput()); } catch { return ''; } }, [orderInput]);
   const currentQuote = quote && quoteKey === inputKey && inputKey ? quote : null;
   const confirmReady = Boolean(inputKey) && retailerReviewed && lines.every((line) => line.reviewed) &&
-    !fullCheckPending && !fullCheckConflict;
+    !fullCheckPending && !fullCheckConflict && !fullCheckFailed;
   useEffect(() => {
     if (!session || !result || !inputKey) { setQuote(null); setQuoteError(null); return; }
     const input = JSON.parse(inputKey) as OrderInput;
@@ -920,7 +968,7 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
 
   async function save(confirm: boolean) {
     if (!session || !result || savingRef.current) return;
-    if (fullCheckPending || fullCheckConflict) {
+    if (confirm && (fullCheckPending || fullCheckConflict || fullCheckFailed)) {
       setError('Compare the complete recording with the quick draft before saving the bill'); return;
     }
     if (!currentQuote) {
@@ -1018,8 +1066,16 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
           <Text style={styles.hint}>Live level is unavailable on this browser; recording continues.</Text>}
       </View> : null}
       {sample ? <Text style={styles.body}>Selected: {sample.name}{sample.durationSeconds ? ` · ${sample.durationSeconds} seconds` : ''}</Text> : null}
+      {!sample && !recording && Platform.OS !== 'web' && recoverableRecordings[0] ? <>
+        <Text style={styles.hint}>An unfinished recording is saved privately on this phone.</Text>
+        <AppButton title="Restore last recording" variant="secondary"
+          onPress={() => restoreRecording(recoverableRecordings[0]!)} disabled={busy || finishingRecording} />
+      </> : null}
+      {sample && Platform.OS !== 'web' ? <AppButton title="Share original recording" variant="secondary"
+        onPress={() => void shareRecording()} disabled={busy || recording || finishingRecording} /> : null}
       {sample ? <AppButton title="Discard selected audio" variant="secondary" onPress={() => {
-        processingGeneration.current++; setFullCheckPending(false); setFullCheckResult(null); setFullCheckConflict(false);
+        processingGeneration.current++; setFullCheckPending(false); setFullCheckResult(null);
+        setFullCheckConflict(false); setFullCheckFailed(false);
         stopCallPlayback(); releaseTemporaryRecording(); setSample(null); setResult(null); setLines([]);
       }} /> : null}
       <AppButton title={busy ? 'Processing…' : finishingRecording ? 'Preparing recording…' : 'Transcribe and extract'}
@@ -1042,6 +1098,11 @@ export function VoiceOrderScreen({ navigation, route }: Props) {
       <AppCard style={styles.card}>
         <SectionTitle>What we heard</SectionTitle>
         {fullCheckPending ? <Text style={styles.hint}>Checking the complete recording for missed or changed items…</Text> : null}
+        {fullCheckFailed ? <>
+          <Text style={styles.warning}>The complete recording check did not finish. This quick draft may omit items or prices and cannot be confirmed yet.</Text>
+          <AppButton title="Retry complete recording check" variant="secondary"
+            onPress={() => void processSample()} disabled={busy || finishingRecording} />
+        </> : null}
         {fullCheckResult && fullCheckResult.speech.transcript !== result.speech.transcript ? <>
           <Text style={styles.name}>Complete recording transcription</Text>
           <Text selectable style={styles.body}>{fullCheckResult.speech.transcript}</Text>
